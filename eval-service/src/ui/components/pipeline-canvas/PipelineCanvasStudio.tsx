@@ -33,13 +33,15 @@ import {
 import type {
   CanvasEdge,
   CanvasNode,
-  CanvasViewportState,
   PipelineNodeType,
 } from './canvas-types.ts';
-import { CanvasConnectionLines } from './CanvasConnectionLines.tsx';
-import { CanvasNodeCard } from './CanvasNodeCard.tsx';
 import {
-  autoLayoutPipelineNodes,
+  DagCanvasBoard,
+  type DagCanvasEdge,
+  type DagCanvasNode,
+  type DagNodeStatus,
+} from '../dag-canvas/index.ts';
+import {
   ensureNonOverlappingLayout,
 } from './pipeline-layout.ts';
 import { CanvasInspectorDrawer } from './CanvasInspectorDrawer.tsx';
@@ -547,7 +549,6 @@ export function PipelineCanvasStudio({
 
   // 算子平滑切换
   const handleSwitchOperator = (opId: string) => {
-    pendingFitRef.current = true;
     const canonicalOpId =
       opId === 'comp.corridor_compliance' && allOperators?.some((o) => o.id === 'roe.corridor_spatial_compliance')
         ? 'roe.corridor_spatial_compliance'
@@ -726,7 +727,6 @@ export function PipelineCanvasStudio({
           if (res.pipeline.pipelineTitle) setPipelineTitle(res.pipeline.pipelineTitle);
           if (res.pipeline.dataset) setActiveDataset(res.pipeline.dataset);
           setSelectedNodeId(layoutedNodes[0]?.id ?? null);
-          pendingFitRef.current = true;
         }
       }).catch(() => {});
     }
@@ -786,32 +786,149 @@ export function PipelineCanvasStudio({
       });
   }, []);
 
-  // 画布平移与缩放
-  const pendingFitRef = useRef(true);
-  const [viewport, setViewport] = useState<CanvasViewportState>({
-    panX: 40,
-    panY: 30,
-    zoom: 1.0,
-  });
+  // 缓存完整 CanvasNode 元数据，供统一 DagCanvasBoard 双向同步与撤销/重做恢复
+  const nodeSnapshotMapRef = useRef<Map<string, CanvasNode>>(new Map());
+  useEffect(() => {
+    for (const n of nodes) {
+      nodeSnapshotMapRef.current.set(n.id, n);
+    }
+  }, [nodes]);
 
-  // 连线拖拽状态
-  const [connectingFromNodeId, setConnectingFromNodeId] = useState<string | null>(null);
-  const [connectingMousePos, setConnectingMousePos] = useState<{ x: number; y: number } | null>(null);
+  const dagCanvasNodes = useMemo<DagCanvasNode[]>(() => {
+    const cleanTitle = (rawTitle: string) => {
+      const prefixes = [
+        '数据输入',
+        '表输入',
+        'Python 算法内核',
+        'Python脚本',
+        '指标输出',
+        '二维表输出',
+        '公式计算',
+        '数据汇总',
+        '空间几何',
+        '空间态势',
+      ];
+      const trimmed = (rawTitle || '').trim();
+      for (const prefix of prefixes) {
+        const m = trimmed.match(new RegExp(`^${prefix}\\s*[:：]\\s*(.+)$`, 'i'));
+        if (m && m[1]?.trim()) return m[1].trim();
+      }
+      return trimmed || '未命名节点';
+    };
 
-  // 节点拖拽移动状态
-  const draggingNodeRef = useRef<{
-    nodeId: string;
-    startX: number;
-    startY: number;
-    initialNodeX: number;
-    initialNodeY: number;
-  } | null>(null);
+    const getSubtitle = (n: CanvasNode) => {
+      switch (n.type) {
+        case 'data_input':
+          return n.config.csvTable
+            ? n.config.selectedColumns?.length
+              ? `事件底表 · 已选 ${n.config.selectedColumns.length} 列`
+              : `规范事件表: ${n.config.csvTable}`
+            : '事件输入表';
+        case 'inline_calc': {
+          const count = n.config.derivedColumns?.length ?? 0;
+          return count > 0 ? `${count} 个公式衍生列 (LibFormula)` : '点击右侧配置衍生公式';
+        }
+        case 'group_agg': {
+          const k = n.config.groupKeys?.length ?? 0;
+          const a = n.config.aggregations?.length ?? 0;
+          return k > 0 ? `按 ${k} 主键分组 · ${a} 项聚合` : '全表标量归约 (N → 1)';
+        }
+        case 'result_output':
+          return n.config.targetField
+            ? `输出二维表 · 主列: ${n.config.targetField}`
+            : '输出结构化二维事实表 (TableDataset)';
+        case 'spatial':
+          return n.config.spatialRule === 'threat_distance'
+            ? '空间威胁几何测距'
+            : '任务走廊空间安全裕度判定';
+        case 'python_script':
+          return 'Python 3.12 AST 沙箱科学计算';
+        default:
+          return '算子数据变换节点';
+      }
+    };
 
-  // 画布平移拖拽状态
-  const isPanningRef = useRef(false);
-  const panStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+    return nodes.map((n) => {
+      const st: DagNodeStatus =
+        n.runtime?.status === 'running'
+          ? 'running'
+          : n.runtime?.status === 'success'
+            ? 'valid'
+            : n.runtime?.status === 'error'
+              ? 'violated'
+              : 'idle';
+      return {
+        id: n.id,
+        kind: n.type,
+        graphKind: 'operator',
+        label: cleanTitle(n.title),
+        position: { x: n.x, y: n.y },
+        width: n.width ?? 280,
+        height: n.height ?? 148,
+        status: st,
+        summary: {
+          rowCount: n.runtime?.rowCount,
+          columnCount: n.runtime?.columnCount,
+          tableName: n.config?.csvTable,
+          dataset: n.runtime?.outputDataset,
+          subtitle: getSubtitle(n),
+          latencyMs: n.runtime?.latencyMs,
+          errorMessage: n.runtime?.errorMessage,
+        },
+        canDrillDown: false,
+      };
+    });
+  }, [nodes]);
 
-  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const dagCanvasEdges = useMemo<DagCanvasEdge[]>(
+    () =>
+      edges.map((e) => ({
+        id: e.id,
+        sourceNodeId: e.sourceNodeId,
+        targetNodeId: e.targetNodeId,
+        graphKind: 'operator',
+        label: e.label,
+      })),
+    [edges],
+  );
+
+  const handleDagNodesChange = useCallback((nextDagNodes: DagCanvasNode[]) => {
+    setNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]));
+      return nextDagNodes.map((dn) => {
+        const existing = prevMap.get(dn.id) ?? nodeSnapshotMapRef.current.get(dn.id);
+        if (existing) {
+          return {
+            ...existing,
+            x: dn.position.x,
+            y: dn.position.y,
+          };
+        }
+        return {
+          id: dn.id,
+          type: (dn.kind as PipelineNodeType) || 'inline_calc',
+          title: dn.label,
+          x: dn.position.x,
+          y: dn.position.y,
+          config: {},
+          runtime: { status: 'idle' },
+        };
+      });
+    });
+  }, []);
+
+  const handleDagEdgesChange = useCallback((nextDagEdges: DagCanvasEdge[]) => {
+    setEdges(
+      nextDagEdges
+        .filter((e) => !e.isVirtualCollapsed)
+        .map((e) => ({
+          id: e.id,
+          sourceNodeId: e.sourceNodeId,
+          targetNodeId: e.targetNodeId,
+          label: e.label,
+        })),
+    );
+  }, []);
 
   // 获得选中节点
   const selectedNode = useMemo(
@@ -1499,239 +1616,6 @@ export function PipelineCanvasStudio({
     if (selectedNodeId === nodeId) setSelectedNodeId(null);
   };
 
-  // 鼠标拖动画布平移
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if (e.target === canvasRef.current || (e.target as HTMLElement).tagName === 'svg') {
-      isPanningRef.current = true;
-      panStartRef.current = { x: e.clientX - viewport.panX, y: e.clientY - viewport.panY };
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
-
-      const handlePanMove = (moveEv: MouseEvent) => {
-        if (!isPanningRef.current) return;
-        setViewport((prev) => ({
-          ...prev,
-          panX: moveEv.clientX - panStartRef.current.x,
-          panY: moveEv.clientY - panStartRef.current.y,
-        }));
-      };
-
-      const handlePanUp = () => {
-        isPanningRef.current = false;
-        window.removeEventListener('mousemove', handlePanMove);
-        window.removeEventListener('mouseup', handlePanUp);
-      };
-
-      window.addEventListener('mousemove', handlePanMove);
-      window.addEventListener('mouseup', handlePanUp);
-    }
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    // 正在从端口拉出连线
-    if (connectingFromNodeId && canvasRef.current) {
-      const rect = canvasRef.current.getBoundingClientRect();
-      const mouseX = (e.clientX - rect.left - viewport.panX) / viewport.zoom;
-      const mouseY = (e.clientY - rect.top - viewport.panY) / viewport.zoom;
-      setConnectingMousePos({ x: mouseX, y: mouseY });
-    }
-  };
-
-  const handleMouseUp = () => {
-    setConnectingFromNodeId(null);
-    setConnectingMousePos(null);
-  };
-
-  // 工业级平滑节点拖拽移动逻辑
-  const handleNodeDragStart = (e: React.MouseEvent, nodeId: string) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    const node = nodes.find((n) => n.id === nodeId);
-    if (!node) return;
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const initialNodeX = node.x;
-    const initialNodeY = node.y;
-    let hasMoved = false;
-
-    const handleWindowMouseMove = (moveEv: MouseEvent) => {
-      const deltaX = (moveEv.clientX - startX) / viewport.zoom;
-      const deltaY = (moveEv.clientY - startY) / viewport.zoom;
-
-      if (!hasMoved && Math.hypot(moveEv.clientX - startX, moveEv.clientY - startY) > 2) {
-        hasMoved = true;
-      }
-
-      if (hasMoved) {
-        const nextX = Math.round(initialNodeX + deltaX);
-        const nextY = Math.round(initialNodeY + deltaY);
-        setNodes((prev) =>
-          prev.map((n) => (n.id === nodeId ? { ...n, x: nextX, y: nextY } : n))
-        );
-      }
-    };
-
-    const handleWindowMouseUp = () => {
-      window.removeEventListener('mousemove', handleWindowMouseMove);
-      window.removeEventListener('mouseup', handleWindowMouseUp);
-
-      if (!hasMoved) {
-        setSelectedNodeId(nodeId);
-        setSelectedEdgeId(null);
-      }
-    };
-
-    window.addEventListener('mousemove', handleWindowMouseMove);
-    window.addEventListener('mouseup', handleWindowMouseUp);
-  };
-
-  // 从输出端口拉拽连线
-  const handleStartConnect = (sourceNodeId: string, e?: React.MouseEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    setConnectingFromNodeId(sourceNodeId);
-
-    const updateMousePos = (moveEv: MouseEvent) => {
-      if (canvasRef.current) {
-        const rect = canvasRef.current.getBoundingClientRect();
-        const mouseX = (moveEv.clientX - rect.left - viewport.panX) / viewport.zoom;
-        const mouseY = (moveEv.clientY - rect.top - viewport.panY) / viewport.zoom;
-        setConnectingMousePos({ x: mouseX, y: mouseY });
-      }
-    };
-
-    const handleConnectWindowUp = () => {
-      window.removeEventListener('mousemove', updateMousePos);
-      window.removeEventListener('mouseup', handleConnectWindowUp);
-      setTimeout(() => {
-        setConnectingFromNodeId(null);
-        setConnectingMousePos(null);
-      }, 50);
-    };
-
-    window.addEventListener('mousemove', updateMousePos);
-    window.addEventListener('mouseup', handleConnectWindowUp);
-  };
-
-  // 接收连线目标节点（增加闭环回路防御）
-  const handleEndConnect = (targetNodeId: string) => {
-    if (connectingFromNodeId && connectingFromNodeId !== targetNodeId) {
-      // 1. 检查是否已经存在反向路径（若从 targetNodeId 已经能通向 connectingFromNodeId，连上将导致环路回路）
-      if (hasPath(edges, targetNodeId, connectingFromNodeId)) {
-        setToastMessage('⚠️ 无法创建环路依赖！DAG 算子流水线必须保持单向无环。');
-        setTimeout(() => setToastMessage(null), 3000);
-        setConnectingFromNodeId(null);
-        setConnectingMousePos(null);
-        return;
-      }
-
-      // 2. 检查是否已有直接相同连线
-      const exists = edges.some(
-        (ed) => ed.sourceNodeId === connectingFromNodeId && ed.targetNodeId === targetNodeId
-      );
-      if (!exists) {
-        setEdges((prev) => [
-          ...prev,
-          {
-            id: `edge_${connectingFromNodeId}_${targetNodeId}`,
-            sourceNodeId: connectingFromNodeId,
-            targetNodeId,
-          },
-        ]);
-        setToastMessage('连线建立成功！数据通道已贯通。');
-        setTimeout(() => setToastMessage(null), 2500);
-      }
-    }
-    setConnectingFromNodeId(null);
-    setConnectingMousePos(null);
-  };
-
-  // 键盘快捷键监听 (Delete/Backspace 快速删除选中的节点或选中的连线，Escape 取消选择)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // 1. 深度检测当前焦点元素或触发目标是否处于输入/编辑态 (如 input、textarea、CodeMirror 6 等)
-      const targetEl = e.target as HTMLElement | null;
-      const activeEl = document.activeElement as HTMLElement | null;
-
-      const isInputLike = (el: HTMLElement | null) => {
-        if (!el) return false;
-        const tag = (el.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-        if (el.isContentEditable) return true;
-        // 检测 CodeMirror 6、Monaco 或通用代码/富文本编辑器内部
-        if (el.closest?.('.cm-editor, .cm-content, .cm-line, [contenteditable="true"], .monaco-editor')) {
-          return true;
-        }
-        return false;
-      };
-
-      if (isInputLike(activeEl) || isInputLike(targetEl)) {
-        return;
-      }
-
-      // 2. 检测当前焦点或触发目标是否位于属性抽屉、弹窗或下拉菜单中
-      const isInProtectedContainer = (el: HTMLElement | null) => {
-        if (!el) return false;
-        if (
-          el.closest?.(
-            '[data-inspector-drawer="true"], dialog, [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"], .modal, .dropdown-menu'
-          )
-        ) {
-          return true;
-        }
-        return false;
-      };
-
-      if (isInProtectedContainer(activeEl) || isInProtectedContainer(targetEl)) {
-        return;
-      }
-
-      // 3. composedPath 遍历检查事件冒泡链路是否存在受保护容器或输入元素
-      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-      const hasProtectedInPath = path.some((item) => {
-        if (item instanceof HTMLElement) {
-          if (item.isContentEditable) return true;
-          const tag = (item.tagName || '').toLowerCase();
-          if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-          if (item.matches?.('.cm-editor, .cm-content, [data-inspector-drawer="true"], dialog, [role="dialog"], .modal')) {
-            return true;
-          }
-        }
-        return false;
-      });
-
-      if (hasProtectedInPath) {
-        return;
-      }
-
-      // 4. 画布快捷键执行：删除选中的节点或连线
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedNodeId) {
-          e.preventDefault();
-          handleDeleteNode(selectedNodeId);
-        } else if (selectedEdgeId) {
-          e.preventDefault();
-          setEdges((prev) => prev.filter((ed) => ed.id !== selectedEdgeId));
-          setSelectedEdgeId(null);
-        }
-      } else if (e.key === 'Escape') {
-        setSelectedNodeId(null);
-        setSelectedEdgeId(null);
-        setConnectingFromNodeId(null);
-        setConnectingMousePos(null);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedNodeId, selectedEdgeId]);
-
   // 保存流水线配置并持久化至服务器磁盘
   const [isSavingPipeline, setIsSavingPipeline] = useState(false);
   const handleSavePipeline = async () => {
@@ -1772,94 +1656,17 @@ export function PipelineCanvasStudio({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // 自适应全貌居中 (Fit View)
-  const handleFitView = () => {
-    if (nodes.length === 0 || !canvasRef.current) return;
-    const padding = 60;
-    const rect = canvasRef.current.getBoundingClientRect();
-    if (rect.width < 120 || rect.height < 120) return;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const n of nodes) {
-      minX = Math.min(minX, n.x);
-      maxX = Math.max(maxX, n.x + (n.width || 280));
-      minY = Math.min(minY, n.y);
-      maxY = Math.max(maxY, n.y + (n.height || 124));
-    }
-    const graphWidth = maxX - minX + padding * 2;
-    const graphHeight = maxY - minY + padding * 2;
-    const isDrawerOpen = Boolean(selectedNodeId);
-    const activeNode = nodes.find((n) => n.id === selectedNodeId);
-    const drawerReservedWidth = activeNode?.type === 'python_script' ? 860 : 480;
-    const effectiveWidth =
-      isDrawerOpen && rect.width > drawerReservedWidth + 220
-        ? Math.max(rect.width - drawerReservedWidth, 260)
-        : rect.width;
-    const scaleX = effectiveWidth / graphWidth;
-    const scaleY = rect.height / graphHeight;
-    const newZoom = Math.min(Math.max(Math.min(scaleX, scaleY), 0.35), 1.15);
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    const newPanX = effectiveWidth / 2 - centerX * newZoom + (isDrawerOpen && rect.width > drawerReservedWidth + 220 ? 10 : 0);
-    const newPanY = rect.height / 2 - centerY * newZoom;
-    setViewport({ panX: Math.round(newPanX), panY: Math.round(newPanY), zoom: Math.round(newZoom * 100) / 100 });
-  };
-
-  const handleAutoLayout = () => {
-    setNodes((prev) => autoLayoutPipelineNodes(prev, edges));
-    pendingFitRef.current = true;
-    setToastMessage('已自动重排节点布局');
-    setTimeout(() => setToastMessage(null), 2000);
-  };
-
-  // 选中宽屏节点时自动折叠左侧组件栏，并在视口变化后重算居中
+  // 选中宽屏 Python 节点时自动折叠左侧组件栏，释放画布视野
   useEffect(() => {
     const activeNode = nodes.find((n) => n.id === selectedNodeId);
     if (activeNode?.type === 'python_script') {
       setIsLeftPaletteCollapsed(true);
     }
-    pendingFitRef.current = true;
-  }, [selectedNodeId]);
-
-  useEffect(() => {
-    pendingFitRef.current = true;
-  }, [isLeftPaletteCollapsed]);
-
-  // 首次进入画布、切换算子或折叠侧栏后，自动居中避开右侧属性抽屉
-  useEffect(() => {
-    if (!pendingFitRef.current || nodes.length === 0) return;
-    const rafId = window.requestAnimationFrame(() => {
-      if (canvasRef.current && canvasRef.current.getBoundingClientRect().width >= 120) {
-        handleFitView();
-        pendingFitRef.current = false;
-      }
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [nodes, currentOperatorId, selectedNodeId, isLeftPaletteCollapsed]);
-
-  // 以鼠标光标所在点为不动锚点的平滑缩放
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    if (!canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-
-    const zoomFactor = e.deltaY > 0 ? 0.92 : 1.08;
-    setViewport((prev) => {
-      const nextZoom = Math.min(Math.max(prev.zoom * zoomFactor, 0.25), 2.5);
-      const nextPanX = mouseX - (mouseX - prev.panX) * (nextZoom / prev.zoom);
-      const nextPanY = mouseY - (mouseY - prev.panY) * (nextZoom / prev.zoom);
-      return {
-        panX: Math.round(nextPanX),
-        panY: Math.round(nextPanY),
-        zoom: Math.round(nextZoom * 1000) / 1000,
-      };
-    });
-  };
+  }, [selectedNodeId, nodes]);
 
   const containerClass = isFullscreen
-    ? 'fixed inset-0 z-50 flex flex-col bg-[#070b14] text-slate-100 select-none overflow-hidden font-sans'
-    : 'flex flex-col h-[calc(100dvh-150px)] min-h-[660px] w-full rounded-2xl border border-slate-800 bg-[#070b14] text-slate-100 select-none overflow-hidden relative shadow-2xl font-sans';
+    ? 'fixed inset-0 z-50 flex flex-col bg-[#0d1117] text-slate-100 select-none overflow-hidden font-sans'
+    : 'flex flex-col h-[calc(100dvh-150px)] min-h-[660px] w-full rounded-xl border border-[#30363d] bg-[#0d1117] text-slate-100 select-none overflow-hidden relative shadow-2xl font-sans';
 
   return (
     <div className={containerClass}>
@@ -2178,155 +1985,80 @@ export function PipelineCanvasStudio({
           )}
         </div>
 
-        {/* ─── 中置无界网格 DAG 画布 ─── */}
-        <div
-          ref={canvasRef}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onWheel={handleWheel}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'copy';
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            const nodeType = e.dataTransfer.getData('application/pipeline-node-type') as PipelineNodeType;
-            if (!nodeType || !canvasRef.current) return;
-            const rect = canvasRef.current.getBoundingClientRect();
-            const dropX = Math.round((e.clientX - rect.left - viewport.panX) / viewport.zoom);
-            const dropY = Math.round((e.clientY - rect.top - viewport.panY) / viewport.zoom);
-
-            const newId = `node_${nodeType}_${Date.now()}`;
-            const defaultTitles: Record<PipelineNodeType, string> = {
-              data_input: '表输入：数据接入',
-              inline_calc: '公式计算：行内衍生',
-              group_agg: '数据汇总：聚合统计',
-              result_output: '二维表输出：TableDataset',
-              spatial: '空间几何：任务走廊判定',
-              python_script: 'Python脚本：科学计算扩展',
-            };
-            const newNode: CanvasNode = {
-              id: newId,
-              type: nodeType,
-              title: defaultTitles[nodeType] || `新建 ${nodeType}`,
-              x: dropX - 140,
-              y: dropY - 40,
-              config: {},
-              runtime: { status: 'idle' },
-            };
-            setNodes((prev) => [...prev, newNode]);
-            setSelectedNodeId(newId);
-            setToastMessage(`已将 [${defaultTitles[nodeType]}] 组件放置到画布！`);
-            setTimeout(() => setToastMessage(null), 2500);
-          }}
-          className="flex-1 relative overflow-hidden bg-[#070b14] cursor-grab active:cursor-grabbing"
-          style={{
-            backgroundImage: `radial-gradient(#1e293b 1px, transparent 1px)`,
-            backgroundSize: `${24 * viewport.zoom}px ${24 * viewport.zoom}px`,
-            backgroundPosition: `${viewport.panX}px ${viewport.panY}px`,
-          }}
-        >
-          {/* 投入算法浮动 Toast */}
+        {/* ─── 中置统一 V4 通用 DAG 画布 (一库算子数据变换流) ─── */}
+        <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden">
           {toastMessage && (
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/90 backdrop-blur-md px-4 py-2 text-xs font-semibold text-emerald-200 shadow-xl animate-in fade-in slide-in-from-top-2">
+            <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/90 backdrop-blur-md px-4 py-2 text-xs font-semibold text-emerald-200 shadow-xl">
               <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
               <span>{toastMessage}</span>
             </div>
           )}
-          {/* 渲染缩放/平移视口层 */}
-          <div
-            style={{
-              transform: `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.zoom})`,
-              transformOrigin: '0 0',
+
+          <DagCanvasBoard
+            key={canonicalCurrentOpId}
+            graphKind="operator"
+            title={pipelineTitle}
+            nodes={dagCanvasNodes}
+            edges={dagCanvasEdges}
+            selectedNodeId={selectedNodeId}
+            selectedEdgeId={selectedEdgeId}
+            showOutline={false}
+            outlineSide="left"
+            reservedRightWidth={0}
+            dropMimeType="application/pipeline-node-type"
+            onDropPayload={(payload, pos) => {
+              const nodeType = payload as PipelineNodeType;
+              const defaultTitles: Record<PipelineNodeType, string> = {
+                data_input: '表输入：数据接入',
+                inline_calc: '公式计算：行内衍生',
+                group_agg: '数据汇总：聚合统计',
+                result_output: '二维表输出：TableDataset',
+                spatial: '空间几何：任务走廊判定',
+                python_script: 'Python脚本：科学计算扩展',
+              };
+              const newId = `node_${nodeType}_${Date.now()}`;
+              const newNode: CanvasNode = {
+                id: newId,
+                type: nodeType,
+                title: defaultTitles[nodeType] || `新建 ${nodeType}`,
+                x: pos.x,
+                y: pos.y,
+                config: {},
+                runtime: { status: 'idle' },
+              };
+              setNodes((prev) => [...prev, newNode]);
+              setSelectedNodeId(newId);
+              setToastMessage(`已将 [${defaultTitles[nodeType] || nodeType}] 组件放置到画布！`);
+              setTimeout(() => setToastMessage(null), 2500);
             }}
-            className="absolute inset-0 pointer-events-none"
-          >
-            {/* SVG 连线图层 */}
-            <CanvasConnectionLines
-              nodes={nodes}
-              edges={edges}
-              selectedEdgeId={selectedEdgeId}
-              onSelectEdge={(edgeId) => setSelectedEdgeId(edgeId)}
-              onDeleteEdge={(edgeId) => {
-                setEdges((prev) => prev.filter((e) => e.id !== edgeId));
-                if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
-              }}
-              connectingFromNodeId={connectingFromNodeId}
-              connectingMousePos={connectingMousePos}
-            />
-
-            {/* DOM 节点卡片图层 */}
-            <div className="pointer-events-auto">
-              {nodes.map((node) => (
-                <CanvasNodeCard
-                  key={node.id}
-                  node={node}
-                  isSelected={selectedNodeId === node.id}
-                  isConnecting={Boolean(connectingFromNodeId)}
-                  onSelect={(nodeId) => {
-                    setSelectedNodeId(nodeId);
-                    setSelectedEdgeId(null);
-                  }}
-                  onDelete={handleDeleteNode}
-                  onStartConnect={(nodeId, e) => handleStartConnect(nodeId, e)}
-                  onEndConnect={(targetNodeId) => handleEndConnect(targetNodeId)}
-                  onQuickSpawn={handleQuickSpawn}
-                  onDragStart={handleNodeDragStart}
-                />
-              ))}
-            </div>
-          </div>
-
-          {/* 浮动画布缩放控制条 */}
-          <div className="absolute left-4 bottom-4 flex items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0f172a]/90 backdrop-blur-md px-2.5 py-1.5 shadow-xl z-20 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewport((prev) => ({ ...prev, zoom: Math.min(prev.zoom + 0.15, 2.5) }))}
-              title="放大画布"
-              className="rounded p-1 hover:bg-slate-800 text-slate-300 transition"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
-            <span className="w-12 text-center font-mono font-medium text-slate-200">
-              {Math.round(viewport.zoom * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setViewport((prev) => ({ ...prev, zoom: Math.max(prev.zoom - 0.15, 0.25) }))}
-              title="缩小画布"
-              className="rounded p-1 hover:bg-slate-800 text-slate-300 transition"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-            <div className="h-3 w-px bg-slate-700" />
-            <button
-              type="button"
-              onClick={() => setViewport({ panX: 40, panY: 30, zoom: 1.0 })}
-              title="复位 1:1 视口"
-              className="rounded px-1.5 py-0.5 text-[11px] font-mono text-sky-400 hover:bg-slate-800 transition"
-            >
-              1:1
-            </button>
-            <button
-              type="button"
-              onClick={handleFitView}
-              title="自适应全貌 (适应所有节点并居中)"
-              className="flex items-center gap-1 rounded bg-sky-950/60 border border-sky-800/80 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-sky-900/80 transition"
-            >
-              <Maximize2 className="h-3 w-3" />
-              <span>全貌居中</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleAutoLayout}
-              title="按拓扑层级自动重排节点并消除重叠"
-              className="flex items-center gap-1 rounded bg-cyan-950/60 border border-cyan-800/80 px-2 py-0.5 text-[11px] text-cyan-300 hover:bg-cyan-900/80 transition cursor-pointer"
-            >
-              <LayoutGrid className="h-3 w-3" />
-              <span>自动布局</span>
-            </button>
-          </div>
+            quickSpawnOptions={[
+              { type: 'inline_calc', label: '公式计算', description: 'LibFormula 行内衍生' },
+              { type: 'group_agg', label: '跨行汇总', description: 'Group By 聚合统计' },
+              { type: 'spatial', label: '空间几何', description: '任务走廊安全裕度' },
+              { type: 'python_script', label: 'Python脚本', description: 'Python 科学计算扩展' },
+              { type: 'result_output', label: '二维表输出', description: 'TableDataset 事实表输出' },
+            ]}
+            onQuickSpawn={(sourceNodeId, targetType) =>
+              handleQuickSpawn(sourceNodeId, targetType as PipelineNodeType)
+            }
+            onSelectNode={(nid) => {
+              setSelectedNodeId(nid);
+              if (nid) setSelectedEdgeId(null);
+            }}
+            onSelectEdge={(eid) => {
+              setSelectedEdgeId(eid);
+              if (eid) setSelectedNodeId(null);
+            }}
+            onNodesChange={handleDagNodesChange}
+            onEdgesChange={handleDagEdgesChange}
+            onDeleteNode={handleDeleteNode}
+            onDeleteEdge={(edgeId) => {
+              setEdges((prev) => prev.filter((e) => e.id !== edgeId));
+              if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+            }}
+            emptyStateText="从左侧算法组件栏拖拽或点击添加节点，构建表进表出算子流水线"
+            className="rounded-none border-0"
+          />
         </div>
 
         {/* ─── 右侧算子属性与深度编辑面板 (抽屉) ─── */}

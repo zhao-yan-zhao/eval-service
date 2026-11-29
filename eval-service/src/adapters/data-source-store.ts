@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { locateCsvDirectory, readCsvTable, resolveCanonicalCsvEventName } from './csv-adapter.ts';
+import {
+  discoverCsvDirectoryRuns,
+  locateCsvDirectory,
+  readCsvTable,
+  resolveCanonicalCsvEventName,
+  type DiscoveredCsvRun,
+} from './csv-adapter.ts';
 
 export const EVAL_SERVICE_ROOT = path.resolve(import.meta.dirname, '..', '..');
 export const REPO_ROOT = path.resolve(EVAL_SERVICE_ROOT, '..');
@@ -104,6 +110,10 @@ export interface DataSourceProbeResult {
   kind?: 'csv_dir' | 'jsonl_file';
   scenarioName?: string;
   timelineId?: string;
+  isMonteCarlo?: boolean;
+  monteCarloId?: string;
+  detectedRunCount?: number;
+  detectedRuns?: DiscoveredCsvRun[];
   fileCount?: number;
   totalSizeBytes?: number;
   tablesFound?: string[];
@@ -192,6 +202,24 @@ export function probeSimulationPath(inputPath: string, sourceId?: string): DataS
       }
     }
 
+    let discoveredRuns: DiscoveredCsvRun[] = [];
+    let isMonteCarlo = false;
+    let monteCarloId: string | undefined;
+    try {
+      const disc = discoverCsvDirectoryRuns(csvDir);
+      discoveredRuns = disc.runs;
+      isMonteCarlo = disc.isMonteCarlo;
+      monteCarloId = disc.monteCarloId;
+      if (!scenarioName) {
+        scenarioName = discoveredRuns.find((r) => r.scenarioName)?.scenarioName;
+      }
+      if (!timelineId && discoveredRuns.length > 0) {
+        timelineId = discoveredRuns[0].timelineId;
+      }
+    } catch {
+      // 忽略探针异常
+    }
+
     return {
       accessible: true,
       path: rawTrimmed,
@@ -201,6 +229,10 @@ export function probeSimulationPath(inputPath: string, sourceId?: string): DataS
       totalSizeBytes,
       scenarioName,
       timelineId,
+      isMonteCarlo,
+      ...(monteCarloId ? { monteCarloId } : {}),
+      detectedRunCount: discoveredRuns.length > 0 ? discoveredRuns.length : 1,
+      ...(discoveredRuns.length > 0 ? { detectedRuns: discoveredRuns } : {}),
       tablesFound: tables.sort(),
     };
   }
@@ -397,10 +429,14 @@ export class DataSourceStore {
     }
   }
 
-  resolveRunIdForSource(sourceId: string): string {
-    if (sourceId === 'gj11_bvr_real') return 'gj11_pl15_bvr_real';
-    if (sourceId === 'bs_frames_sample') return 'bs_sample_swarm_demo';
-    return sourceId;
+  resolveRunIdForSource(sourceId: string, mcRun?: number): string {
+    let baseRunId = sourceId;
+    if (sourceId === 'gj11_bvr_real') baseRunId = 'gj11_pl15_bvr_real';
+    else if (sourceId === 'bs_frames_sample') baseRunId = 'bs_sample_swarm_demo';
+    if (mcRun !== undefined && Number.isFinite(mcRun)) {
+      return `${baseRunId}__mc_${Math.trunc(mcRun)}`;
+    }
+    return baseRunId;
   }
 
   getActiveSourceId(): string {

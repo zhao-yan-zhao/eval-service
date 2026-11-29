@@ -1371,3 +1371,206 @@ export function parseCsvDirectoryToSituation(
     detectedTimelineIds,
   };
 }
+
+export interface DiscoveredCsvRun {
+  timelineId: string;
+  monteCarloId?: string;
+  mcRun?: number;
+  scenarioName?: string;
+  startClock?: string;
+  referenceTime?: string;
+}
+
+export function discoverCsvDirectoryRuns(inputDir: string): {
+  csvDir: string;
+  isMonteCarlo: boolean;
+  monteCarloId?: string;
+  runs: DiscoveredCsvRun[];
+} {
+  const csvDir = locateCsvDirectory(inputDir);
+  if (!fs.existsSync(csvDir)) {
+    throw new Error(`CSV 目录不存在: ${csvDir}`);
+  }
+
+  const allFiles = fs
+    .readdirSync(csvDir)
+    .filter((f) => f.toLowerCase().endsWith('.csv'))
+    .sort();
+
+  const byTimeline = new Map<string, DiscoveredCsvRun>();
+  let firstMcId: string | undefined;
+
+  const simInfoFiles = allFiles.filter(
+    (f) => resolveCanonicalCsvEventName(f).toLowerCase() === 'siminfo',
+  );
+  for (const f of simInfoFiles) {
+    const parsed = readCsvTable(path.join(csvDir, f));
+    for (const r of parsed.rows) {
+      const tidRaw = (r.data.TimelineID ?? '').trim();
+      if (!tidRaw) continue;
+      const tidKey = normalizeGuid(tidRaw);
+      const mcId = (r.data.MonteCarloID ?? '').trim() || undefined;
+      if (mcId && !firstMcId) firstMcId = mcId;
+      const mcRun = toNum(r.data.MonteCarloIteration ?? r.data.MC_Run);
+      const prev = byTimeline.get(tidKey);
+      byTimeline.set(tidKey, {
+        timelineId: prev?.timelineId ?? tidRaw,
+        monteCarloId: mcId ?? prev?.monteCarloId,
+        mcRun: mcRun ?? prev?.mcRun,
+        scenarioName: (r.data.ScnName ?? r.data.Scenario ?? '').trim() || prev?.scenarioName,
+        startClock: (r.data.Time ?? '').trim() || prev?.startClock,
+        referenceTime: (r.data.ReferenceTime ?? '').trim() || prev?.referenceTime,
+      });
+    }
+  }
+
+  if (byTimeline.size === 0) {
+    const fallbackFiles = allFiles.filter((f) => {
+      const canon = resolveCanonicalCsvEventName(f).toLowerCase();
+      return canon === 'sidecreated' || canon === 'unitcreated';
+    });
+    for (const f of fallbackFiles) {
+      const parsed = readCsvTable(path.join(csvDir, f), { maxRows: 5000 });
+      for (const r of parsed.rows) {
+        const tidRaw = (r.data.TimelineID ?? '').trim();
+        if (!tidRaw) continue;
+        const tidKey = normalizeGuid(tidRaw);
+        const mcRun = toNum(r.data.MC_Run ?? r.data.MonteCarloIteration);
+        const prev = byTimeline.get(tidKey);
+        byTimeline.set(tidKey, {
+          timelineId: prev?.timelineId ?? tidRaw,
+          monteCarloId: prev?.monteCarloId,
+          mcRun: mcRun ?? prev?.mcRun,
+          scenarioName: (r.data.Scenario ?? r.data.ScnName ?? '').trim() || prev?.scenarioName,
+          startClock: prev?.startClock ?? ((r.data.Time ?? '').trim() || undefined),
+        });
+      }
+      if (byTimeline.size > 0) break;
+    }
+  }
+
+  const runs = [...byTimeline.values()].sort((a, b) => {
+    const am = a.mcRun ?? Number.MAX_SAFE_INTEGER;
+    const bm = b.mcRun ?? Number.MAX_SAFE_INTEGER;
+    if (am !== bm) return am - bm;
+    return a.timelineId.localeCompare(b.timelineId);
+  });
+
+  const isMonteCarlo =
+    runs.length > 1 ||
+    runs.some((r) => Boolean(r.monteCarloId) || r.mcRun !== undefined);
+
+  return {
+    csvDir,
+    isMonteCarlo,
+    monteCarloId: firstMcId ?? runs.find((r) => r.monteCarloId)?.monteCarloId,
+    runs,
+  };
+}
+
+export function buildLightweightCsvRunModel(
+  inputDir: string,
+  opts: {
+    runId: string;
+    targetTimelineId?: string;
+    mcRun?: number;
+    monteCarloId?: string;
+    scenarioName?: string;
+    scenarioPath?: string;
+  },
+): SituationModel {
+  const csvDir = locateCsvDirectory(inputDir);
+  if (!fs.existsSync(csvDir)) {
+    throw new Error(`CSV 目录不存在: ${csvDir}`);
+  }
+
+  const allFiles = fs
+    .readdirSync(csvDir)
+    .filter((f) => f.toLowerCase().endsWith('.csv'))
+    .sort();
+
+  const presentTables = new Set<string>(
+    allFiles.map((f) => resolveCanonicalCsvEventName(f).toLowerCase()),
+  );
+
+  const model = createEmptySituationModel(
+    opts.runId,
+    opts.scenarioPath ?? csvDir,
+    'event_csv',
+  );
+  model.timelineId = opts.targetTimelineId;
+  model.monteCarloId = opts.monteCarloId;
+  model.monteCarloIteration = opts.mcRun;
+  model.scenarioName = opts.scenarioName;
+
+  const addSide = (s: string | undefined) => {
+    const trimmed = (s ?? '').trim();
+    if (trimmed && trimmed !== '-' && !model.sides.includes(trimmed)) {
+      model.sides.push(trimmed);
+    }
+  };
+
+  for (const f of allFiles) {
+    const canon = resolveCanonicalCsvEventName(f).toLowerCase();
+    if (canon === 'siminfo') {
+      const parsed = readCsvTable(path.join(csvDir, f), opts.targetTimelineId);
+      const row = parsed.rows[0]?.data;
+      if (row) {
+        model.scenarioName = model.scenarioName || row.ScnName || undefined;
+        model.monteCarloId = model.monteCarloId || row.MonteCarloID || undefined;
+        model.monteCarloIteration = model.monteCarloIteration ?? toNum(row.MonteCarloIteration);
+        model.timelineId = model.timelineId || row.TimelineID || undefined;
+      }
+    } else if (canon === 'sidecreated') {
+      const parsed = readCsvTable(path.join(csvDir, f), opts.targetTimelineId);
+      for (const r of parsed.rows) {
+        addSide(r.data.SideName);
+      }
+    } else if (canon === 'unitcreated') {
+      const parsed = readCsvTable(path.join(csvDir, f), opts.targetTimelineId);
+      for (const r of parsed.rows) {
+        const d = r.data;
+        const uid = normalizeGuid(d.UnitID);
+        if (!uid) continue;
+        const side = d.UnitSide || 'Unknown';
+        addSide(side);
+        model.units.set(uid, {
+          unitId: uid,
+          unitName: d.UnitName || uid,
+          side,
+          unitType: d.UnitType,
+          unitClass: d.UnitClass || 'Unknown',
+          dbid: d.UnitDBID,
+          firstSeenSeconds: 0,
+          firstSeenClock: '00:00:00',
+          lastSeenSeconds: 0,
+          lastSeenClock: '00:00:00',
+          isDestroyed: false,
+          damageState: 'ok',
+          ammoInitial: 0,
+          ammoRemaining: 0,
+          emconStates: [],
+          trackPoints: [],
+        });
+      }
+    }
+  }
+
+  model.coverage.hasPositionTracks = presentTables.has('unitpositions');
+  model.coverage.hasWeaponFired = presentTables.has('weaponfired');
+  model.coverage.hasWeaponEndgame = presentTables.has('weaponendgame');
+  model.coverage.hasExpenditures = presentTables.has('expenditures');
+  model.coverage.hasLosses = presentTables.has('losses');
+  model.coverage.hasContacts = presentTables.has('contactcreated') || presentTables.has('contactpositions');
+  model.coverage.hasDamagedOrDestroyed = presentTables.has('unitdamaged') || presentTables.has('unitdestroyed');
+  model.coverage.hasEngagementCycle = presentTables.has('engagementcycle');
+  model.coverage.hasFirstSensorRecord = presentTables.has('firstsensortounitrecordcreated');
+  model.coverage.hasComponentStatus = presentTables.has('componentstatuschanged');
+  model.coverage.hasEwJamming = presentTables.has('unitjammed');
+  model.coverage.hasCommJamming = presentTables.has('commisjammedchanged');
+  model.coverage.hasDockingOps = presentTables.has('dockingops');
+  model.coverage.hasFuelTransfer = presentTables.has('fueltransfer');
+  model.coverage.hasMissionMeta = presentTables.has('missionchanged');
+
+  return model;
+}

@@ -308,3 +308,140 @@
     - 新增专用端到端测试 [`tests/stage19-sqlite-three-library.test.ts`](tests/stage19-sqlite-three-library.test.ts)：覆盖建表与种子迁移、一库算子/流水线 SQLite CRUD、二库指标与三库体系内置与自定义隔离 CRUD、以及 HTTP REST API 全链路入库自闭环。
     - `npm --prefix eval-service run build:ui`：生产打包通过（`dist-ui/` 正常生成，零 TypeScript 阻断）。
     - `npm --prefix eval-service test`：全量 **69/69 项测试 100% 通过（0 fail，0 skipped）**。
+
+---
+
+## Stage 20 ~ Stage 26：Operators v2/v3 体系、多层级聚合画布与数据库隔离（已完成 ✅）
+
+- **完成时间**：2026-11-22（对应提交 `a4ec89ed`）
+- **实现范围**：
+  - **Operators v2/v3 体系与组件库扩展**：引入 [`src/operators/blueprints.ts`](src/operators/blueprints.ts)、[`src/operators/component-store.ts`](src/operators/component-store.ts)、[`src/operators/table-sample-catalog.ts`](src/operators/table-sample-catalog.ts) 及 v2/v3 分域算子包（后续在 V4 原生架构重构中已统一收敛至 V4 体系）。
+  - **多层级聚合画布与数据关系图谱**：新增 [`src/systems/aggregation-strategies.ts`](src/systems/aggregation-strategies.ts)、[`src/systems/formula-codegen.ts`](src/systems/formula-codegen.ts)、[`src/ui/components/DataRelationGraphView.tsx`](src/ui/components/DataRelationGraphView.tsx)、[`src/ui/components/GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx) 及多层级体系聚合画布组件。
+  - **数据库隔离与实证测试**：新增 `tests/stage20-operators-v2.test.ts` 至 `tests/stage26-scenario-bound-dryrun.test.ts`，覆盖算子蓝图、数据库隔离、多层级组合聚合、画布试算回测与组件注册表校验。
+
+---
+
+## V4 原生 DAG 引擎与三库工作台（已完成 ✅）
+
+- **完成时间**：2026-11-23（对应提交 `73fc69d0`、`261286ec`、`6c572dee`）
+- **实现范围**：
+  - **V4 Python 沙箱与 DAG 执行引擎**：
+    - [`src/engine/python-worker.ts`](src/engine/python-worker.ts) + [`src/engine/python_worker.py`](src/engine/python_worker.py)：基于 AST 安全沙箱的持久化 Python 算子工作池，支持 `T()`、`C()`、`in_polygon()` 与超时自愈。
+    - [`src/engine/dag-executor.ts`](src/engine/dag-executor.ts)：支持拓扑排序、环路/悬空边检测、SHA-256 节点缓存、参数端口优先级解析与 Fail-Closed 缺失传播。
+    - [`src/operators/v4/`](src/operators/v4/index.ts)：落地 42 个 V4 算子（覆盖第 1~8 章杀伤链、武器效能、生存率、ROE 合规与误伤门控）。
+  - **V4 指标 DAG 与效果 DAG 评估**：
+    - [`src/indicators/metric-graph-store.ts`](src/indicators/metric-graph-store.ts)、[`src/effects/store.ts`](src/effects/store.ts)、[`src/systems/system-dag-store.ts`](src/systems/system-dag-store.ts) 与 [`src/systems/dag-evaluator.ts`](src/systems/dag-evaluator.ts)，支持无限深度 DAG、Hard/Soft GATE 门控及 `compare-sides` 全阵营同屏动态发现与对比。
+    - [`src/engine/v4-routes.ts`](src/engine/v4-routes.ts)：提供 `/api/v4/*` 全套 API 路由。
+  - **V4 三库 DAG 工作台 UI**：新增 [`src/ui/components/dag-canvas/`](src/ui/components/dag-canvas/index.ts) 通用 DAG 画布、[`src/ui/components/v4/MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)（含指标清单与全阵营对比表格视图）、[`src/ui/components/v4/SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx) 及 [`src/ui/components/v4/V4TablePivotPreview.tsx`](src/ui/components/v4/V4TablePivotPreview.tsx)。
+  - **配套文档与评测**：新增 [`docs/V4-DAG-Evaluation-Architecture-Design.md`](docs/V4-DAG-Evaluation-Architecture-Design.md) 与 [`reports/55th-taihai-evaluation-report.md`](reports/55th-taihai-evaluation-report.md)。
+
+---
+
+## DAG 画布自动排版引擎与统一资产选择器（已完成 ✅）
+
+- **完成时间**：2026-11-24（对应提交 `2ff7a027`）
+- **实现范围**：
+  - **自动排版引擎**：新增 [`src/ui/components/dag-canvas/dag-layout.ts`](src/ui/components/dag-canvas/dag-layout.ts) 与 [`src/ui/components/pipeline-canvas/pipeline-layout.ts`](src/ui/components/pipeline-canvas/pipeline-layout.ts)，解决多节点重叠与 1:1 代理边水平对齐问题，并补充 [`tests/dag-layout.test.ts`](tests/dag-layout.test.ts) 与 [`tests/pipeline-layout.test.ts`](tests/pipeline-layout.test.ts)。
+  - **统一资产选择器与工作台收敛**：新增 [`src/ui/components/v4/UnifiedAssetSelector.tsx`](src/ui/components/v4/UnifiedAssetSelector.tsx)，并将指标/体系工作台全面收敛至 V4 DAG Studio 面板。
+  - **工程规范同步**：新增 [`docs/dag-canvas-auto-layout-handoff.md`](docs/dag-canvas-auto-layout-handoff.md)，同步更新 `AGENTS.md` 与 `.cursorrules`。
+
+---
+
+## 评估总览 V4 真数接通与多推演快照持久化（已完成 ✅）
+
+- **完成时间**：2026-11-26（对应提交 `a10c1683`）
+- **实现范围**：
+  - **总览工作台 V4 实证接通**：重构 [`src/ui/components/CockpitView.tsx`](src/ui/components/CockpitView.tsx) 并拆分 [`src/ui/components/cockpit/CockpitChartsSection.tsx`](src/ui/components/cockpit/CockpitChartsSection.tsx)、[`src/ui/components/cockpit/CockpitMcdaDrawer.tsx`](src/ui/components/cockpit/CockpitMcdaDrawer.tsx)、[`src/ui/components/cockpit/CockpitMetricTablesTab.tsx`](src/ui/components/cockpit/CockpitMetricTablesTab.tsx) 与 [`src/ui/components/cockpit/cockpit-v4-helpers.ts`](src/ui/components/cockpit/cockpit-v4-helpers.ts)，实现评估总览与 V4 真数指标/效果评估接通及图表下钻。
+  - **历史多推演快照持久化**：扩展 [`src/adapters/sqlite-store.ts`](src/adapters/sqlite-store.ts)、[`src/engine/v4-routes.ts`](src/engine/v4-routes.ts) 与 [`src/ui/api.ts`](src/ui/api.ts)，支持评估快照入库存储与回溯对比；新增 [`tests/v4-cockpit-eval-history.test.ts`](tests/v4-cockpit-eval-history.test.ts)。
+
+---
+
+## V4 原生架构全面收敛、冷启动体验与数据源可移植性（已完成 ✅）
+
+- **完成时间**：2026-11-27（对应提交 `0d57ece1`、`347680fa`、`fd84c381`、`e1d01496`）
+- **实现范围**：
+  - **V4 原生架构重构与旧轨清理 (`0d57ece1`)**：废弃历史 V1/V2/V3 算子与旧版双轨冗余代码（`src/operators/v2/`、`v3/`、`registry.ts`、`indicators/store.ts`、`nl/intent-mapper.ts` 等），将 SQLite 存储升级至 `schema_version 4.0.0`（支持旧库自动备份迁移与 `is_blank` 空白库隔离），V4 算子/指标/效果三库全面入库持久化。
+  - **冷启动骨架屏与引导优化 (`347680fa`)**：优化 [`OperatorLibraryView.tsx`](src/ui/components/OperatorLibraryView.tsx)、[`MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx) 与 [`SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx) 冷启动加载骨架屏与引导横幅。
+  - **智能体规范建设 (`fd84c381`)**：在工作区根目录建立 [`../ANTIGRAVITY.md`](../ANTIGRAVITY.md) 工程规范，并恢复各规范文件中的“每次改完代码同步更新文档”铁律。
+  - **推演数据源导入与可移植性管理 (`e1d01496`)**：
+    - 新增 [`src/adapters/import-job-manager.ts`](src/adapters/import-job-manager.ts) 实现异步分块导入、重启中断标记与断点续传；
+    - 升级 [`src/adapters/data-source-store.ts`](src/adapters/data-source-store.ts)、[`src/adapters/sqlite-store.ts`](src/adapters/sqlite-store.ts) 与 [`src/ui/components/GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)，支持相对路径解析、跨机路径自愈/重定位与数据源管理 UI 增强；
+    - 新增 [`tests/data-source-portability.test.ts`](tests/data-source-portability.test.ts) 验证可移植性与 SQLite `import_jobs` 断点导入链路。
+- **实测验证（2026-11-27 基线）**：
+  - `npm --prefix eval-service test`：全量 **128/128 项测试（13 个套件）100% 通过（0 fail，0 skipped）**。
+
+
+---
+
+## V4 模块一：算子执行收口、蒙特卡洛多 Run 切片、Tier-1 算子补齐与三库资产对齐（已完成 ✅）
+
+- **完成时间**：2026-11-28
+- **实现范围**：
+  - **统一执行门面与常驻进程池收口（§1.1）**：
+    - 新增 [`src/operators/v4/execution-service.ts`](src/operators/v4/execution-service.ts)（`V4OperatorExecutionService`），并在 [`src/operators/v4/index.ts`](src/operators/v4/index.ts) 导出；执行期动态读取 `V4OperatorStore`（自定义与覆写算子立即生效），全局复用单一常驻 `PythonWorkerPool` 与 `DagNodeCache`，彻底消除 `POST /api/v4/operators/run` 逐请求冷启动。
+    - [`src/server.ts`](src/server.ts)、[`src/engine/v4-routes.ts`](src/engine/v4-routes.ts) 与 [`src/realtime/monitor.ts`](src/realtime/monitor.ts) 全链路收口至 `V4OperatorExecutionService`；算子 CRUD / 覆写重置 / 画布保存 / 数据库切换时自动触发缓存失效，`app.close()` 时干净释放常驻池。
+  - **蒙特卡洛单文件多 Run 透明切片与跨天时间解析（§1.2）**：
+    - [`src/engine/python_worker.py`](src/engine/python_worker.py)、[`src/engine/python-worker.ts`](src/engine/python-worker.ts)、[`src/operators/v4/v4-operator-runner.ts`](src/operators/v4/v4-operator-runner.ts) 与 [`src/engine/v4-routes.ts`](src/engine/v4-routes.ts)：`_load_csv_with_cache()` 升级为“整表读盘缓存 + `targetTimelineId`/`mcRun` 内存无污染切片”双层架构，并将切片维度纳入 `computeDataSourceSignature()` 保证 `DagNodeCache` 严格隔离；全链路透传可选 `targetTimelineId` / `mcRun`。
+    - 在 `python_worker.py` 与 [`python/mcda_algorithms.py`](python/mcda_algorithms.py) 沙箱统一注入 `parse_f1_time()`（兼容绝对时间、C# 跨天 `TimeSpan` 如 `1.02:00:00`、纯秒数与 .NET Ticks）及 `T`/`C`/`params`/`in_polygon` 沙箱辅助函数（保持 AST 安全门控不降级），将 [`src/operators/v4/scripts-part1.ts`](src/operators/v4/scripts-part1.ts) 与 [`src/operators/v4/scripts-part2.ts`](src/operators/v4/scripts-part2.ts) 全部 `pd.to_datetime()` 替换为 `parse_f1_time()`。
+  - **Ch.8 走廊合规修复与 Tier-1 5 项实证算子补齐（§1.3 & §1.4）**：
+    - [`src/operators/v4/scripts-part3.ts`](src/operators/v4/scripts-part3.ts)：为 `roe.corridor_spatial_compliance` 补齐基于 `parse_f1_time()` 的 `MissionUnitRelationChanged` Assign/Unassign 在勤时间窗切片，并使 `minSafeMarginKm` 三态判定（`合规` / `边沿预警` / `越界告警`）真实生效。
+    - 新增 [`src/operators/v4/scripts-part4.ts`](src/operators/v4/scripts-part4.ts)（接入 `ALL_V4_OPERATOR_SCRIPTS` 后共 **47 项**内置算子、35 项 `layer: 'fact'`）：补齐 `roe.wra_engagement_compliance`、`roe.emcon_emission_discipline`、`roe.pid_before_fire_rate`、`cost.fuel_reserve_min_ratio`、`cost.monetary_exchange_ratio`，全量遵循 Fail-Closed、武器实体过滤（`UnitType == "武器"`）与规范底表名，并在 [`src/reports/feedback-generator.ts`](src/reports/feedback-generator.ts) 补齐全部 5 项战术反哺词条（47/47 覆盖）。
+  - **画布真相源双向同步、蓝图精简与 V4 三库资产对齐（§1.4）**：
+    - 增强 [`src/operators/pipeline-utils.ts`](src/operators/pipeline-utils.ts)（`deriveContractFromNodes()` 额外提取 `tableColumns`、`outputColumns`、单核 `pythonCode`）并接入 [`src/server.ts`](src/server.ts) `POST /api/operator-pipelines`（同步前执行 `UNSAFE_PYTHON_PATTERNS` 校验并清理缓存）；修复 `GET /api/runs/:runId/source-profile` 错将 `outputColumns` 当作 `f1FieldContract.csvColumns` 的问题（改为展平 `op.tableColumns`）。
+    - [`src/indicators/metric-graph-store.ts`](src/indicators/metric-graph-store.ts)、[`src/effects/presets.json`](src/effects/presets.json)、[`src/systems/system-dag-store.ts`](src/systems/system-dag-store.ts)：在 `mg_v4_metrics_guide_full` 补全 Ch.8 ROE 与 5 项 Tier-1 L0 节点（38 节点零断链），新增 6 项效果预设（共 25 项）及专项预设 `mg_v4_corridor_compliance` + `sys_v4_corridor_compliance`（入边权重严格 $\sum = 1.0000$）；[`data/operator-pipelines.json`](data/operator-pipelines.json) 补齐 47/47 1:1 流水线；[`src/operators/blueprints.ts`](src/operators/blueprints.ts) 清理遗留 V2 死蓝图与 `WeaponFire.csv` 拼写错误并保留走廊样本隔离。
+  - **新增自动化测试**：[`tests/v4-mc-slicing-and-exec.test.ts`](tests/v4-mc-slicing-and-exec.test.ts)、[`tests/v4-operators-part4.test.ts`](tests/v4-operators-part4.test.ts)、[`tests/v4-asset-consistency.test.ts`](tests/v4-asset-consistency.test.ts)。
+- **实测验证（2026-11-28）**：
+  - `npm --prefix eval-service test`：全量 **144/144 项测试（16 个套件）100% 通过（0 fail，0 skipped）**（含 `stage14.5` 全部 46 个 Python 算子沙箱实测与 `stage5` Playwright UI E2E）。
+  - `npm --prefix eval-service run build:ui`：生产构建通过（`2835 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service run typecheck`：全部后端、算子、资产与测试文件 **0 errors**。
+
+---
+
+### Stage 28：UI 文案优化（“血缘”统一更名为“链路” / “上下游链路”）
+- **完成时间**：2026-11-29
+- **核心改动**：
+  - [`src/ui/components/dag-canvas/DagCanvasBoard.tsx`](src/ui/components/dag-canvas/DagCanvasBoard.tsx)：画布工具栏聚焦开关按钮文案由 `血缘` 改为 `链路`，对应提示文案更新为“开启/关闭上下游链路聚焦（选中节点时高亮其完整上下游并降暗无关节点）”。
+  - [`src/ui/components/v4/MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)：V4 指标 DAG 视图范围切换 Tab 文案由 `血缘链路 (N)` 改为 `上下游链路 (N)`。
+- **实测验证（2026-11-29）**：
+  - `npm --prefix eval-service run build:ui`：生产构建通过（`2835 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service test`：全量 **144/144 项测试（16 个套件）100% 通过（0 fail，0 skipped）**。
+
+
+---
+
+## V4 模块二：SQLite 存储统一化（v4.1.0）、旧库迁移收口与蒙特卡洛多 Run 轻量化入库（已完成 ✅）
+
+- **完成时间**：2026-11-29
+- **实现范围**：
+  - **跨零点 / 多前缀 Rollover CSV 全量合并加载（实证数据适配增强）**：
+    - 实测 `G:\Eventexport\航母侦歼\EventExport_CSV` 发现跨零点推演会产生多前缀同名事件文件（如 `2026-11-28_0.31.14_UnitPositions.csv` 512MB + `2026-11-29_0.52.38_UnitPositions.csv` 78MB）。
+    - [`src/engine/python_worker.py`](src/engine/python_worker.py)（`_resolve_csv_entries()`、`_load_single_csv_cached()`、`_load_csv_with_cache()`）与 [`src/operators/v4/v4-operator-runner.ts`](src/operators/v4/v4-operator-runner.ts)（`resolveCsvFilesFromScan()`）升级为按时间排序加载并拼接全部匹配的 Rollover CSV 文件，缓存键精确绑定 `(abs_filepath, mtime_ns, norm_wanted)`，同时支持 `targetTimelineId` / `mcRun` 切片。
+  - **Schema v4.1.0 统一、旧库自动备份迁移与冗余 V2 清理（§2.1 & §2.2）**：
+    - 新增 [`src/adapters/legacy-migrator.ts`](src/adapters/legacy-migrator.ts)（`CURRENT_SCHEMA_VERSION = '4.1.0'`、`CURRENT_BUILTIN_SEED_REVISION = '2026.11.v4.1'`）：对 `< 4.0.0` 旧库自动创建 `.bak` 备份并将 `operator_overrides` 迁移至 `v4_operators`；对 `4.0.0` 升级库修复内置体系污染（恢复 `sys_v4_metrics_guide_full` 等 `is_builtin = 1` 并清理 `eff_test_metric` / `mg_test_cockpit` 测试残留）；提供 `vacuumLegacyV2Tables()` 与 CLI 脚本 `npm --prefix eval-service run db:vacuum-legacy`。
+    - [`src/adapters/sqlite-store.ts`](src/adapters/sqlite-store.ts)：`initSchema()` 不再创建 6 张已废弃 V2 表并移除 22 个死 V2 CRUD 方法；新增 `v4_mc_batch_results` 表及 `simulation_runs` / `v4_eval_results` 的蒙特卡洛列（`monte_carlo_id` / `mc_run` / `batch_id`）与索引；`seedThreeLibraries()` 升级为按 `builtin_seed_revision` 事务化增量 upsert（`INSERT OR IGNORE` / `ON CONFLICT DO UPDATE WHERE is_builtin = 1`），`getStats()` 统一返回 V4 计数。
+  - **V4 资产仓储 SQLite-Direct 统一与双库/空白库隔离修复（§2.3 & §2.4）**：
+    - [`src/effects/store.ts`](src/effects/store.ts)、[`src/systems/system-dag-store.ts`](src/systems/system-dag-store.ts)、[`src/operators/component-store.ts`](src/operators/component-store.ts) 在绑定 SQLite 后全面切换为 SQLite-Direct 直读写，消除双份内存副本不一致；`loadFromSqlite()` 不再反向导入磁盘冲突 JSON。
+    - [`src/server.ts`](src/server.ts)：修复 `/api/db/create` 与 `/api/db/clone`（`type === 'all'`）写入 `db_type = 'hybrid'`；修复 `GET /api/operator-pipelines/:opId` 在 `is_blank = '1'` 空白库下向磁盘 `operator-pipelines.json` 自动回写的问题。
+  - **蒙特卡洛多 Run 发现、轻量化元数据入库与真机双想定调试（§2.5）**：
+    - [`src/adapters/csv-adapter.ts`](src/adapters/csv-adapter.ts) 新增 `discoverCsvDirectoryRuns()` 与 `buildLightweightCsvRunModel()`；[`src/adapters/data-source-store.ts`](src/adapters/data-source-store.ts) 扩展 `probeSimulationPath()` 返回 `isMonteCarlo` / `monteCarloId` / `detectedRunCount` / `detectedRuns`；[`src/adapters/import-job-manager.ts`](src/adapters/import-job-manager.ts) 与 [`src/server.ts`](src/server.ts)（`POST /api/data-sources/:id/import` & `POST /api/runs/import`）支持多 Run 轻量化入库（不灌注百万行明文事件，按需由 Python 沙箱直读切片）。
+  - **新增自动化测试**：[`tests/v4-module2-storage-and-mc.test.ts`](tests/v4-module2-storage-and-mc.test.ts)（6 项端到端用例），同步更新 [`tests/stage19-sqlite-three-library.test.ts`](tests/stage19-sqlite-three-library.test.ts) 预期 `schema_version = '4.1.0'`。
+- **真机实测调试（`G:\Eventexport` 航母侦歼基础案 + 变量案，各 10 局 MC）**：
+  - 20 局蒙特卡洛数据（含 512MB+78MB Rollover `UnitPositions.csv`）轻量化入库耗时 **836ms**、SQLite 体积 **3.4 MB**。
+  - 7 项代表性 V4 算子（`cost.side_attrition_metrics`、`weapon.munition_engagement_status`、`isr.detection_rate`、`cost.fuel_reserve_min_ratio`、`roe.wra_engagement_compliance`、`roe.emcon_emission_discipline`、`cost.monetary_exchange_ratio`）在基础案 MC#1/MC#2 与变量案 MC#1 上均稳定返回 `status=valid`，正确完成 `TimelineID` 隔离与 Rollover CSV 拼接。
+- **实测验证（2026-11-29）**：
+  - `npm --prefix eval-service test`：全量 **150/150 项测试（17 个套件）100% 通过（0 fail，0 skipped）**。
+  - `npm --prefix eval-service run build:ui`：生产构建通过（`2835 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service run typecheck`：全部新增与修改文件 **0 errors**。
+
+
+### 补充修复：真机实测暴露的 2 项 Tier-1 算子逻辑缺陷修复（已完成 ✅）
+
+- **完成时间**：2026-11-29
+- **核心改动**：
+  - [`src/operators/v4/scripts-part4.ts`](src/operators/v4/scripts-part4.ts)：
+    - `cost.monetary_exchange_ratio`：针对 `G:\Eventexport` 真机 `Losses.csv` 无 `MC_Run` 且 `TimelineID` 与单局主时间线不一致的问题，改为优先读取带规范 `TimelineID`/`MC_Run` 的 `UnitDestroyed.csv`（保留 `UnitCreated` 与 `Reason` 武器过滤），仅在 `UnitDestroyed` 为空时回退 `Losses.csv`。
+    - `cost.fuel_reserve_min_ratio`：移除“无 `FuelRemaining` 且无 `InitialFuel` 时用 `min(FuelQuantity)/max(FuelQuantity)` 估算”的伪造回退，严格返回 `status: "unavailable"`（Fail-Closed）；同步新增 `unitInitialFuelTableJson` 参数端口支持外部注入各机型初始油量映射。
+  - [`tests/v4-operators-part4.test.ts`](tests/v4-operators-part4.test.ts)：补齐增量油耗 Fail-Closed、`unitInitialFuelTableJson` 映射及 `UnitDestroyed` 主路径（空 `Losses`）单元测试。
+- **真机与全量验证**：
+  - `G:\Eventexport` 复测：`cost.monetary_exchange_ratio` 在基础案 MC#1/MC#2 与变量案 MC#1 上均算出真实平台战损价值与交换比（红方 9.1932 / 9.5427 / 7.4355）；`cost.fuel_reserve_min_ratio` 无初始油量时严格返回 `unavailable`，注入 `unitInitialFuelTableJson` 后正常返回 `valid`。
+  - `npm --prefix eval-service test`：全量自动化测试 **100% 通过（0 fail）**；`npm --prefix eval-service run typecheck`：本次改动文件 **0 errors**。

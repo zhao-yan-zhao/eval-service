@@ -230,30 +230,9 @@ export class EffectStore {
           this.sqliteStore.upsertV4Effect({ ...item, isBuiltin: true }, true);
         }
       }
-      if (this.customFilePath && fs.existsSync(this.customFilePath)) {
-        try {
-          const customRaw = fs.readFileSync(this.customFilePath, 'utf-8');
-          const customItems = JSON.parse(customRaw) as EffectDefinition[];
-          if (Array.isArray(customItems)) {
-            for (const item of customItems) {
-              if (item && item.effectId) {
-                this.sqliteStore.upsertV4Effect({ ...item, isBuiltin: false }, false);
-              }
-            }
-          }
-        } catch {
-          // 忽略格式异常的旧 JSON 文件
-        }
-      }
     }
-
-    this.builtins = this.sqliteStore.listV4Effects({ builtinOnly: true });
+    this.builtins = [];
     this.custom.clear();
-    for (const item of this.sqliteStore.listV4Effects({ customOnly: true })) {
-      if (item?.effectId) {
-        this.custom.set(item.effectId, { ...item, isBuiltin: false });
-      }
-    }
   }
 
   private load(): void {
@@ -295,6 +274,9 @@ export class EffectStore {
   }
 
   listAll(): EffectDefinition[] {
+    if (this.sqliteStore) {
+      return this.sqliteStore.listV4Effects().map((e) => structuredClone(e));
+    }
     const byId = new Map<string, EffectDefinition>();
     for (const b of this.builtins) byId.set(b.effectId, structuredClone(b));
     for (const c of this.custom.values()) byId.set(c.effectId, structuredClone(c));
@@ -302,6 +284,10 @@ export class EffectStore {
   }
 
   get(effectId: string): EffectDefinition | undefined {
+    if (this.sqliteStore) {
+      const found = this.sqliteStore.getV4Effect(effectId);
+      return found ? structuredClone(found) : undefined;
+    }
     const found =
       this.custom.get(effectId) ?? this.builtins.find((b) => b.effectId === effectId);
     return found ? structuredClone(found) : undefined;
@@ -420,16 +406,24 @@ export class EffectStore {
       throw new Error(`效果定义校验失败: ${check.errors.join('; ')}`);
     }
     const clean: EffectDefinition = { ...structuredClone(def), isBuiltin: false };
-    this.custom.set(clean.effectId, clean);
     if (this.sqliteStore) {
       this.sqliteStore.upsertV4Effect(clean, false);
-    } else {
-      this.persistCustom();
+      return structuredClone(clean);
     }
+    this.custom.set(clean.effectId, clean);
+    this.persistCustom();
     return structuredClone(clean);
   }
 
   deleteCustom(effectId: string): boolean {
+    if (this.sqliteStore) {
+      const existing = this.sqliteStore.getV4Effect(effectId);
+      if (!existing) return false;
+      if (existing.isBuiltin === true) {
+        throw new Error(`不允许删除内置预置效果节点: ${effectId}`);
+      }
+      return this.sqliteStore.deleteV4Effect(effectId);
+    }
     const isBuiltinOnly =
       this.builtins.some((b) => b.effectId === effectId) && !this.custom.has(effectId);
     if (isBuiltinOnly) {
@@ -437,11 +431,7 @@ export class EffectStore {
     }
     const deleted = this.custom.delete(effectId);
     if (deleted) {
-      if (this.sqliteStore) {
-        this.sqliteStore.deleteV4Effect(effectId);
-      } else {
-        this.persistCustom();
-      }
+      this.persistCustom();
     }
     return deleted;
   }

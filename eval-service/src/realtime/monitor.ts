@@ -24,6 +24,7 @@ import {
 import {
   V4_OPERATOR_SPEC_MAP,
   getDefaultV4OperatorRunner,
+  type V4OperatorExecutionService,
   type V4OperatorRunner,
 } from '../operators/v4/index.ts';
 import {
@@ -76,6 +77,7 @@ export interface RealtimeMonitorOptions {
   systemDagStore?: SystemDagStore;
   effectStore?: EffectStore;
   metricGraphStore?: MetricGraphStore;
+  v4ExecutionService?: V4OperatorExecutionService;
   v4Runner?: V4OperatorRunner;
   /** @deprecated legacy V2 option ignored after V4 migration; kept optional during server.ts transition */
   indicatorStore?: unknown;
@@ -335,6 +337,7 @@ export class RealtimeMonitor {
   private readonly systemDagStore: SystemDagStore;
   private readonly effectStore: EffectStore;
   private readonly metricGraphStore: MetricGraphStore;
+  private readonly v4ExecutionService?: V4OperatorExecutionService;
   private readonly v4Runner?: V4OperatorRunner;
   private readonly sessions = new Map<string, ActiveRealtimeSession>();
   private readonly listeners = new Set<RealtimeStreamListener>();
@@ -344,6 +347,7 @@ export class RealtimeMonitor {
     this.systemDagStore = opts?.systemDagStore ?? defaultSystemDagStore;
     this.effectStore = opts?.effectStore ?? defaultEffectStore;
     this.metricGraphStore = opts?.metricGraphStore ?? defaultMetricGraphStore;
+    this.v4ExecutionService = opts?.v4ExecutionService;
     this.v4Runner = opts?.v4Runner;
   }
 
@@ -511,15 +515,21 @@ export class RealtimeMonitor {
       return fast;
     }
 
-    // 2. 按需回退 V4OperatorRunner（仅对活跃 alarmThreshold 引用的已注册 V4 算子）
-    if (V4_OPERATOR_SPEC_MAP.has(rule.operatorId)) {
+    // 2. 按需回退 V4OperatorExecutionService / V4OperatorRunner（优先走统一执行门面，支持数据库自定义与覆写 V4 算子）
+    const useExecutionService = Boolean(this.v4ExecutionService?.hasOperator(rule.operatorId));
+    if (useExecutionService || V4_OPERATOR_SPEC_MAP.has(rule.operatorId)) {
       try {
-        const runner = this.v4Runner ?? getDefaultV4OperatorRunner();
         const inputDfDict = situationModelToInputDfDict(model);
-        const opRes = await runner.runOperator(rule.operatorId, {
+        const runCtx = {
           runId: `${s.runId}:f${s.frameState.frameCount}`,
           inputDfDict,
-        });
+        };
+        const opRes = useExecutionService
+          ? await this.v4ExecutionService!.runOperator(rule.operatorId, runCtx)
+          : await (this.v4Runner ?? getDefaultV4OperatorRunner()).runOperator(
+              rule.operatorId,
+              runCtx,
+            );
         if (opRes.status !== 'unavailable' && opRes.dataset && opRes.dataset.rows.length > 0) {
           const col =
             rule.targetField ??

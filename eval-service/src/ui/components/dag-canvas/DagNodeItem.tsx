@@ -1,14 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownRight,
+  BarChart3,
+  Calculator,
   ChevronDown,
   ChevronRight,
+  Code2,
   Compass,
   Cpu,
   Database,
   GitBranch,
   Layers,
+  Plus,
   ShieldAlert,
   ShieldCheck,
   Target,
@@ -23,13 +27,16 @@ import {
   type DagCanvasNode,
   type DagNodeStatus,
   type IncomingWeightSummary,
+  type QuickSpawnOption,
 } from './types.ts';
 
 export interface DagNodeItemProps {
   node: DagCanvasNode;
   graphKind: DagGraphKind;
   isSelected: boolean;
+  isMultiSelected?: boolean;
   isHighlighted?: boolean;
+  isDimmed?: boolean;
   isConnecting?: boolean;
   isConnectSource?: boolean;
   isConnectTargetValid?: boolean | null;
@@ -39,12 +46,15 @@ export interface DagNodeItemProps {
   hasCollapsibleChildren?: boolean;
   collapsedDescendantCount?: number;
   incomingWeightSummary?: IncomingWeightSummary;
-  onSelect: (nodeId: string) => void;
+  quickSpawnOptions?: QuickSpawnOption[];
+  onSelect: (nodeId: string, shiftKey?: boolean) => void;
   onDelete?: (nodeId: string) => void;
   onStartConnect: (nodeId: string, e: React.MouseEvent) => void;
   onEndConnect: (nodeId: string) => void;
   onToggleCollapse?: (nodeId: string, collapsed: boolean) => void;
   onDrillDown?: (nodeId: string) => void;
+  onQuickSpawn?: (sourceNodeId: string, targetType: string) => void;
+  onNormalizeIncomingWeights?: (targetNodeId: string) => void;
   onDragStart: (e: React.MouseEvent, nodeId: string) => void;
 }
 
@@ -100,14 +110,28 @@ function resolveKindBadgeAndIcon(node: DagCanvasNode, graphKind: DagGraphKind) {
     const Icon =
       node.kind === 'data_input'
         ? Database
-        : node.kind === 'spatial'
-          ? Compass
-          : node.kind === 'result_output'
-            ? Target
-            : Cpu;
+        : node.kind === 'inline_calc'
+          ? Calculator
+          : node.kind === 'group_agg'
+            ? BarChart3
+            : node.kind === 'spatial'
+              ? Compass
+              : node.kind === 'python_script'
+                ? Code2
+                : node.kind === 'result_output'
+                  ? Target
+                  : Cpu;
+    const badgeColorMap: Record<string, string> = {
+      data_input: 'border-blue-500/35 bg-blue-500/10 text-blue-300',
+      inline_calc: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300',
+      group_agg: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+      spatial: 'border-violet-500/35 bg-violet-500/10 text-violet-300',
+      python_script: 'border-fuchsia-500/35 bg-fuchsia-500/10 text-fuchsia-300',
+      result_output: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300',
+    };
     return {
       text: node.summary?.badgeText || kindLabels[node.kind] || node.kind,
-      badgeClass: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300',
+      badgeClass: badgeColorMap[node.kind] || 'border-cyan-500/35 bg-cyan-500/10 text-cyan-300',
       Icon,
     };
   }
@@ -157,7 +181,9 @@ export function DagNodeItem({
   node,
   graphKind,
   isSelected,
+  isMultiSelected = false,
   isHighlighted = false,
+  isDimmed = false,
   isConnecting = false,
   isConnectSource = false,
   isConnectTargetValid = null,
@@ -167,14 +193,18 @@ export function DagNodeItem({
   hasCollapsibleChildren = false,
   collapsedDescendantCount = 0,
   incomingWeightSummary,
+  quickSpawnOptions,
   onSelect,
   onDelete,
   onStartConnect,
   onEndConnect,
   onToggleCollapse,
   onDrillDown,
+  onQuickSpawn,
+  onNormalizeIncomingWeights,
   onDragStart,
 }: DagNodeItemProps) {
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const width = node.width ?? DEFAULT_DAG_NODE_WIDTH;
   const height = node.height ?? DEFAULT_DAG_NODE_HEIGHT;
   const isoMeta = DAG_GRAPH_ISOLATION_META[graphKind];
@@ -223,6 +253,19 @@ export function DagNodeItem({
     }
 
     if (graphKind === 'operator') {
+      if (s?.errorMessage) {
+        return (
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-300">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>执行异常</span>
+            </div>
+            <div className="truncate text-[10px] text-rose-300/80" title={s.errorMessage}>
+              {s.errorMessage}
+            </div>
+          </div>
+        );
+      }
       const hasDims = s?.rowCount !== undefined || s?.columnCount !== undefined;
       return (
         <div className="flex flex-col gap-0.5">
@@ -366,6 +409,8 @@ export function DagNodeItem({
       'ring-2 ring-amber-400 border-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.35)]';
   } else if (isSelected) {
     containerBorderClass = isoMeta.selectedRingClass;
+  } else if (isMultiSelected) {
+    containerBorderClass = 'ring-2 ring-sky-400/80 border-sky-400/80 shadow-sky-950/50';
   }
 
   return (
@@ -376,13 +421,13 @@ export function DagNodeItem({
         height: `${height}px`,
       }}
       data-node-id={node.id}
-      className={`group absolute select-none rounded-xl border bg-[#161b22]/95 backdrop-blur-md shadow-2xl transition-shadow flex flex-col justify-between ${
+      className={`group absolute select-none rounded-xl border bg-[#161b22]/95 backdrop-blur-md shadow-2xl transition-[box-shadow,opacity,filter] duration-150 flex flex-col justify-between ${
         readOnly ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
-      } ${containerBorderClass}`}
+      } ${containerBorderClass} ${isDimmed ? 'opacity-25 saturate-50' : 'opacity-100'}`}
       onMouseDown={(e) => {
         if (readOnly) {
           e.stopPropagation();
-          onSelect(node.id);
+          onSelect(node.id, e.shiftKey);
           return;
         }
         onDragStart(e, node.id);
@@ -393,7 +438,7 @@ export function DagNodeItem({
         }
       }}
     >
-      {/* 左侧输入端口 */}
+      {/* 左侧输入端口（放大透明热区） */}
       {hasInputPort && !readOnly && (
         <div
           title={
@@ -401,7 +446,7 @@ export function DagNodeItem({
               ? '不可连接（隔离拦截或将形成环路）'
               : '输入端口：拖入连线'
           }
-          className={`group/inport absolute -left-3 top-1/2 -translate-y-1/2 z-20 p-1 transition-opacity duration-150 ${
+          className={`group/inport absolute -left-3.5 top-1/2 -translate-y-1/2 z-20 p-1.5 transition-opacity duration-150 ${
             isConnecting && !isConnectSource
               ? 'opacity-100 cursor-crosshair'
               : 'opacity-0 group-hover:opacity-100 cursor-crosshair'
@@ -488,22 +533,41 @@ export function DagNodeItem({
               {kindBadgeText}
             </span>
             {showWeightSumBadge && incomingWeightSummary && (
-              <span
-                title={
-                  incomingWeightSummary.isBalanced
-                    ? '权重和校验通过 (1.00)'
-                    : '入边权重和不等于 1.00'
-                }
-                className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold whitespace-nowrap tabular-nums ${
-                  incomingWeightSummary.isBalanced
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                    : incomingWeightSummary.sum === 0 || incomingWeightSummary.sum > 1.0001
+              !incomingWeightSummary.isBalanced && !readOnly && onNormalizeIncomingWeights ? (
+                <button
+                  type="button"
+                  title="入边权重和不等于 1.00，点击一键归一化补平至 1.00"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onNormalizeIncomingWeights(node.id);
+                  }}
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold whitespace-nowrap tabular-nums cursor-pointer transition hover:brightness-125 ${
+                    incomingWeightSummary.sum === 0 || incomingWeightSummary.sum > 1.0001
                       ? 'border-rose-500/60 bg-rose-500/20 text-rose-300'
                       : 'border-amber-500/60 bg-amber-500/20 text-amber-300'
-                }`}
-              >
-                Σw={incomingWeightSummary.sum.toFixed(2)}
-              </span>
+                  }`}
+                >
+                  Σw={incomingWeightSummary.sum.toFixed(2)} · 归一
+                </button>
+              ) : (
+                <span
+                  title={
+                    incomingWeightSummary.isBalanced
+                      ? '权重和校验通过 (1.00)'
+                      : '入边权重和不等于 1.00'
+                  }
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-bold whitespace-nowrap tabular-nums ${
+                    incomingWeightSummary.isBalanced
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : incomingWeightSummary.sum === 0 || incomingWeightSummary.sum > 1.0001
+                        ? 'border-rose-500/60 bg-rose-500/20 text-rose-300'
+                        : 'border-amber-500/60 bg-amber-500/20 text-amber-300'
+                  }`}
+                >
+                  Σw={incomingWeightSummary.sum.toFixed(2)}
+                </span>
+              )
             )}
           </div>
 
@@ -581,11 +645,11 @@ export function DagNodeItem({
         )}
       </div>
 
-      {/* 右侧输出端口 */}
+      {/* 右侧输出端口（放大透明热区） */}
       {hasOutputPort && !readOnly && (
         <div
           title="输出端口：拖拽连线至下游节点"
-          className={`group/outport absolute -right-3 top-1/2 -translate-y-1/2 z-20 cursor-crosshair p-1 transition-opacity duration-150 ${
+          className={`group/outport absolute -right-3.5 top-1/2 -translate-y-1/2 z-20 cursor-crosshair p-1.5 transition-opacity duration-150 ${
             isConnectSource || isConnecting ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
           onMouseDown={(e) => {
@@ -602,6 +666,58 @@ export function DagNodeItem({
           >
             <div className="h-1.5 w-1.5 rounded-full bg-slate-200" />
           </div>
+        </div>
+      )}
+
+      {/* 右下角 (+) 顺向快速衍生下游节点 */}
+      {hasOutputPort && !readOnly && onQuickSpawn && quickSpawnOptions && quickSpawnOptions.length > 0 && (
+        <div
+          className={`absolute -right-2.5 -bottom-2.5 z-30 transition-opacity duration-150 ${
+            quickMenuOpen || isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            title="快速添加下游节点并自动连线"
+            onClick={(e) => {
+              e.stopPropagation();
+              setQuickMenuOpen((prev) => !prev);
+            }}
+            className="flex h-6 w-6 items-center justify-center rounded-full border border-[#30363d] bg-[#161b22] text-slate-300 shadow-lg transition hover:scale-110 hover:border-cyan-400 hover:bg-cyan-500/20 hover:text-cyan-200 cursor-pointer"
+          >
+            <Plus className={`h-3.5 w-3.5 transition-transform ${quickMenuOpen ? 'rotate-45' : ''}`} />
+          </button>
+
+          {quickMenuOpen && (
+            <div
+              className="absolute left-7 bottom-0 w-48 rounded-xl border border-[#30363d] bg-[#161b22]/98 p-1.5 shadow-2xl backdrop-blur-md z-50"
+              onMouseLeave={() => setQuickMenuOpen(false)}
+            >
+              <div className="px-2 py-1 text-[10px] font-semibold text-slate-400">
+                顺向添加下游节点
+              </div>
+              <div className="space-y-0.5">
+                {quickSpawnOptions.map((opt) => (
+                  <button
+                    key={opt.type}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setQuickMenuOpen(false);
+                      onQuickSpawn(node.id, opt.type);
+                    }}
+                    className="flex w-full flex-col rounded-lg px-2 py-1.5 text-left transition hover:bg-[#21262d] cursor-pointer"
+                  >
+                    <span className="text-[11px] font-semibold text-slate-100">{opt.label}</span>
+                    {opt.description && (
+                      <span className="truncate text-[9px] text-slate-400">{opt.description}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

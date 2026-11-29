@@ -1,5 +1,5 @@
 /**
- * F1 V4 一库实证算子总注册表与执行入口（共 42 项实证算子，覆盖 第 1~8 章）
+ * F1 V4 一库实证算子总注册表与执行入口（共 47 项实证算子，覆盖 第 1~8 章）
  */
 
 import type { OperatorNodeExecutionResult } from '../../core/types.ts';
@@ -11,6 +11,11 @@ import type {
 import { V4_OPERATORS_PART1 } from './scripts-part1.ts';
 import { V4_OPERATORS_PART2 } from './scripts-part2.ts';
 import { V4_OPERATORS_PART3 } from './scripts-part3.ts';
+import { V4_OPERATORS_PART4 } from './scripts-part4.ts';
+import {
+  V4OperatorExecutionService,
+  type V4OperatorExecutionServiceOptions,
+} from './execution-service.ts';
 import {
   V4OperatorRunner,
   type V4OperatorRunContext,
@@ -25,13 +30,20 @@ export type {
   V4OperatorScriptSpec,
   V4OperatorSpecLike,
   V4OperatorRunContext,
+  V4OperatorExecutionServiceOptions,
 };
-export { V4OperatorRunner, runV4Operator, runV4OperatorDag };
+export {
+  V4OperatorExecutionService,
+  V4OperatorRunner,
+  runV4Operator,
+  runV4OperatorDag,
+};
 
 export const ALL_V4_OPERATOR_SCRIPTS: V4OperatorScriptSpec[] = [
   ...V4_OPERATORS_PART1,
   ...(V4_OPERATORS_PART2 as unknown as V4OperatorScriptSpec[]),
   ...V4_OPERATORS_PART3,
+  ...V4_OPERATORS_PART4,
 ];
 
 export const V4_FACT_OPERATORS: V4OperatorScriptSpec[] = ALL_V4_OPERATOR_SCRIPTS.filter(

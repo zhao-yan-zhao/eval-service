@@ -51,6 +51,33 @@ export const ATOM_DIRECTIVES_REGISTRY: Record<
       roe: { require_pid_before_fire: true, zero_tolerance_fratricide: true },
     },
   },
+  'roe.wra_engagement_compliance': {
+    directives: [
+      '校准武器交战规则（WRA）发射射距上下限，杜绝极限远距浪费弹药或近界违规发射',
+      '收紧单目标单次齐射弹数上限并依据目标威胁等级分层配弹',
+    ],
+    patches: {
+      wra: { enforce_range_envelope: true, max_salvo_count: 2, min_range_nm: 5, max_range_nm: 120 },
+    },
+  },
+  'roe.emcon_emission_discipline': {
+    directives: [
+      '严格执行静默管控窗口内的主动雷达静默纪律（EMCON），优先采用无源 ESM/IRST 与数据链协同探测',
+      '缩减有源雷达开机驻留时长，采取间歇式低截获概率（LPI）脉冲扫描策略',
+    ],
+    patches: {
+      emcon: { radar_active_emission: false, prefer_passive_sensors: true, max_active_duty_ratio: 0.15 },
+    },
+  },
+  'roe.pid_before_fire_rate': {
+    directives: [
+      '强制落实开火前明确识别（PID）流程，禁止对仅完成空域判别（KnownDomain）的目标盲目施射',
+      '前置无源电子侦察与多源情报融合节点以加速目标型号级识别闭环',
+    ],
+    patches: {
+      roe: { require_pid_before_fire: true, min_id_status: 'KnownClass', hold_fire_until_identified: true },
+    },
+  },
 
   // ─── 打击域 (Strike) ───
   'strike.damage_simulation': {
@@ -306,6 +333,24 @@ export const ATOM_DIRECTIVES_REGISTRY: Record<
     ],
     patches: {
       tactics: { abort_on_system_failure: true, damage_tolerance_percent: 25 },
+    },
+  },
+  'cost.fuel_reserve_min_ratio': {
+    directives: [
+      '提高返航油量门限（Bingo Fuel）并提前规划空中加油对接航路，防止低油危急导致非战斗损毁',
+      '优化巡航高度与节油速度曲线，减少无效加力机动带来的额外油耗',
+    ],
+    patches: {
+      logistics: { bingo_fuel_ratio: 0.25, rtb_on_bingo: true, optimize_cruise_throttle: true },
+    },
+  },
+  'cost.monetary_exchange_ratio': {
+    directives: [
+      '优化高低搭配弹药配比与高价值平台投入时机，严控廉价目标消耗高价远程导弹的非对称成本失衡',
+      '优先打击敌方高价值预警、指挥与防空核心节点以拉升整体经济交换比',
+    ],
+    patches: {
+      cost_control: { enforce_value_threshold: true, prioritize_high_value_targets: true, target_monetary_exchange_min: 2.0 },
     },
   },
 

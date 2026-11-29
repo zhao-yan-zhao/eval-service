@@ -141,7 +141,7 @@ test('Stage 5 & 6：全栈 UI 构建产物与六大工作台无头浏览器端�
     await page.locator('#tab-operators').click();
     await page.waitForSelector('#panel-operators:not([hidden])', { timeout: 5_000 });
     await page.waitForSelector('#op-panel-catalog:not([hidden])', { timeout: 5_000 });
-    await page.locator('#panel-operators').getByText('全部算子 · 42').first().waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('#panel-operators').getByText('全部算子 · 47').first().waitFor({ state: 'visible', timeout: 5_000 });
     await assertNoHorizontalOverflow('1440-operators-catalog');
     await page.locator('#panel-operators th button', { hasText: '就绪门控' }).click();
 
@@ -189,6 +189,8 @@ test('Stage 5 & 6：全栈 UI 构建产物与六大工作台无头浏览器端�
     await page.locator('#panel-systems').getByRole('button', { name: '画布编排' }).click();
     await page.locator('#panel-systems').getByRole('button', { name: '全貌' }).waitFor({ state: 'visible', timeout: 10_000 });
     await snap('04-systems-desktop.png');
+    await page.locator('#panel-systems').getByRole('button', { name: '返回体系列表' }).click();
+    await firstSystemDetailBtn.waitFor({ state: 'visible', timeout: 5_000 });
 
     // 5a-spec. 全局「仿真输出规范」独立一级入口 (#tab-catalog · 共 7 个一级 Tab)
     const topTabCount = await page.locator('nav[aria-label="评估中台主导航"] [role="tab"]').count();

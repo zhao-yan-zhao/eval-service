@@ -47,6 +47,8 @@ export interface PythonExecuteRequest {
   requiredTables?: string[];
   optionalTables?: string[];
   tableColumns?: Record<string, string[]>;
+  targetTimelineId?: string;
+  mcRun?: number;
 }
 
 export interface PythonExecuteResult {
@@ -234,6 +236,12 @@ export class PythonWorkerPool {
     }
     if (req.tableColumns !== undefined) {
       rpcPayload.table_columns = req.tableColumns;
+    }
+    if (typeof req.targetTimelineId === 'string' && req.targetTimelineId.trim()) {
+      rpcPayload.target_timeline_id = req.targetTimelineId.trim();
+    }
+    if (typeof req.mcRun === 'number' && Number.isFinite(req.mcRun)) {
+      rpcPayload.mc_run = Math.trunc(req.mcRun);
     }
 
     const resp = await this.sendRpc(rpcPayload, req.timeoutMs ?? this.defaultTimeoutMs);

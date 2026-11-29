@@ -12,6 +12,8 @@ import {
   FolderOpen,
   GitBranch,
   Layers,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -734,6 +736,7 @@ export function MetricDagStudioPanel({
   const [leftPaletteCollapsed, setLeftPaletteCollapsed] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'config' | 'preview'>('config');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isCanvasFullscreen, setIsCanvasFullscreen] = useState(true);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [listSearch, setListSearch] = useState('');
@@ -1047,6 +1050,8 @@ export function MetricDagStudioPanel({
         domainTag?: MetricDomainTag;
         unit?: string;
         enterCanvas?: boolean;
+        position?: { x: number; y: number };
+        connectFromNodeId?: string;
       },
     ) => {
       const idx = activeGraph.nodes.length + 1;
@@ -1091,15 +1096,20 @@ export function MetricDagStudioPanel({
               };
 
       // 就近排布在当前锚点节点旁，避免落到超大图远处视野外
-      const anchor = selectedNode ?? activeGraph.nodes.find((n) => n.id === focusNodeId) ?? null;
-      const position = anchor
-        ? mode === 'from_operator'
-          ? { x: Math.max(60, anchor.position.x - 320), y: anchor.position.y + 130 }
-          : { x: anchor.position.x + 350, y: anchor.position.y }
-        : {
-            x: 90 + (activeGraph.nodes.length % 3) * 330,
-            y: 80 + Math.floor(activeGraph.nodes.length / 3) * 185,
-          };
+      const connectSource = options?.connectFromNodeId
+        ? activeGraph.nodes.find((n) => n.id === options.connectFromNodeId) ?? null
+        : null;
+      const anchor = connectSource ?? selectedNode ?? activeGraph.nodes.find((n) => n.id === focusNodeId) ?? null;
+      const position = options?.position
+        ? options.position
+        : anchor
+          ? mode === 'from_operator'
+            ? { x: Math.max(60, anchor.position.x - 320), y: anchor.position.y + 130 }
+            : { x: anchor.position.x + 350, y: anchor.position.y }
+          : {
+              x: 90 + (activeGraph.nodes.length % 3) * 330,
+              y: 80 + Math.floor(activeGraph.nodes.length / 3) * 185,
+            };
 
       const newNode: MetricDagNode = {
         id: nodeId,
@@ -1110,13 +1120,14 @@ export function MetricDagStudioPanel({
       };
 
       const nextEdges = [...activeGraph.edges];
-      if (!options?.enterCanvas && selectedNode && mode !== 'from_operator') {
+      const autoLinkSource = connectSource ?? (!options?.position && !options?.enterCanvas ? selectedNode : null);
+      if (autoLinkSource && mode !== 'from_operator') {
         nextEdges.push({
-          id: `me_${selectedNode.id}_${nodeId}_${Date.now().toString(36)}`,
-          sourceNodeId: selectedNode.id,
+          id: `me_${autoLinkSource.id}_${nodeId}_${Date.now().toString(36)}`,
+          sourceNodeId: autoLinkSource.id,
           targetNodeId: nodeId,
           ...(mode === 'from_metric_formula'
-            ? { targetAlias: sanitizeVarAlias(selectedNode.metricConfig?.metricId || selectedNode.id) }
+            ? { targetAlias: sanitizeVarAlias(autoLinkSource.metricConfig?.metricId || autoLinkSource.id) }
             : {}),
         });
       }
@@ -2693,8 +2704,14 @@ export function MetricDagStudioPanel({
           </div>
         </>
       ) : (
-        <div className="flex flex-1 flex-col gap-2.5 min-h-[640px]">
-          {/* 画布顶栏：← 返回指标列表 + 作用域切换胶囊 | 试算 + 保存 + 更多 ▾ */}
+        <div
+          className={
+            isCanvasFullscreen
+              ? 'fixed inset-0 z-50 flex flex-col gap-2 bg-[#0d1117] p-2.5 text-slate-100 overflow-hidden'
+              : 'flex flex-1 flex-col gap-2.5 h-[calc(100dvh-124px)] min-h-[640px] overflow-hidden'
+          }
+        >
+          {/* 画布顶栏：← 返回指标列表 + 作用域切换胶囊 | 试算 + 保存 + 更多 ▾ + 全屏 */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2">
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2732,7 +2749,7 @@ export function MetricDagStudioPanel({
                   }`}
                 >
                   <GitBranch className="h-3 w-3" />
-                  <span>血缘链路 ({lineageSubgraph.nodes.length})</span>
+                  <span>上下游链路 ({lineageSubgraph.nodes.length})</span>
                 </button>
                 <button
                   type="button"
@@ -2814,6 +2831,19 @@ export function MetricDagStudioPanel({
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setIsCanvasFullscreen((prev) => !prev)}
+                title={isCanvasFullscreen ? '退出全屏' : '全屏沉浸编排'}
+                className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#0d1117] p-1.5 text-slate-300 hover:border-slate-500 hover:text-white transition cursor-pointer"
+              >
+                {isCanvasFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
           </div>
 
@@ -2882,7 +2912,7 @@ export function MetricDagStudioPanel({
           )}
 
           {/* 主体三段布局：左侧可折叠窄组件栏 + 中央 DAG 画布 + 右侧双 Tab 节点抽屉 */}
-          <div className="flex min-h-[580px] flex-1 flex-col gap-3 lg:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden lg:flex-row">
             {/* 左侧可折叠窄组件栏（对齐一库画布左侧栏体验） */}
             <aside
               className={`flex shrink-0 flex-col rounded-xl border border-[#30363d] bg-[#161b22] transition-all duration-200 ${
@@ -2953,12 +2983,17 @@ export function MetricDagStudioPanel({
                     <button
                       key={item.mode}
                       type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/f1-metric-node', item.mode);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
                       onClick={() => handleAddMetricNode(item.mode)}
-                      title={`${item.title}：${item.desc}（点击添加至画布）`}
+                      title={`${item.title}：${item.desc}（点击或拖拽至画布指定位置）`}
                       className={
                         leftPaletteCollapsed
-                          ? `flex items-center justify-center rounded-lg border p-2 transition cursor-pointer ${item.cls}`
-                          : `flex items-start gap-2 rounded-lg border p-2 text-left transition cursor-pointer ${item.cls}`
+                          ? `flex items-center justify-center rounded-lg border p-2 transition cursor-grab active:cursor-grabbing ${item.cls}`
+                          : `flex items-start gap-2 rounded-lg border p-2 text-left transition cursor-grab active:cursor-grabbing ${item.cls}`
                       }
                     >
                       <Icon
@@ -3003,7 +3038,26 @@ export function MetricDagStudioPanel({
                 selectedEdgeId={selectedEdgeId}
                 showOutline={false}
                 outlineSide="left"
-                emptyStateText="当前作用域暂无指标节点，可切换作用域或点击左侧组件栏添加节点"
+                dropMimeType="application/f1-metric-node"
+                onDropPayload={(payload, pos) => {
+                  if (
+                    payload === 'from_operator' ||
+                    payload === 'from_metric_agg' ||
+                    payload === 'from_metric_formula'
+                  ) {
+                    handleAddMetricNode(payload, { position: pos });
+                  }
+                }}
+                quickSpawnOptions={[
+                  { type: 'from_metric_agg', label: '二次聚合指标', description: '分组与标量归约' },
+                  { type: 'from_metric_formula', label: '复合公式指标', description: '多指标代数衍生' },
+                ]}
+                onQuickSpawn={(sourceNodeId, targetType) => {
+                  if (targetType === 'from_metric_agg' || targetType === 'from_metric_formula') {
+                    handleAddMetricNode(targetType, { connectFromNodeId: sourceNodeId });
+                  }
+                }}
+                emptyStateText="当前作用域暂无指标节点，可切换作用域或拖拽/点击左侧组件栏添加节点"
                 onSelectNode={(nid) => {
                   setSelectedNodeId(nid);
                   if (nid) setSelectedEdgeId(null);
@@ -3022,7 +3076,10 @@ export function MetricDagStudioPanel({
             </div>
 
             {/* 右侧指标节点配置抽屉（双 Tab：基础配置 | 算子取数预览） */}
-            <aside className="flex max-h-[680px] w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[410px] xl:w-[440px]">
+            <aside
+              data-inspector-drawer="true"
+              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[410px] xl:w-[440px]"
+            >
               <div className="flex items-center justify-between border-b border-[#30363d] bg-[#0d1117]/80 px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />

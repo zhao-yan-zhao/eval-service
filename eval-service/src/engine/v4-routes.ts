@@ -54,7 +54,6 @@ import {
   defaultV4OperatorStore,
   type V4OperatorStore,
 } from '../operators/v4/store.ts';
-import { runV4Operator } from '../operators/v4/v4-operator-runner.ts';
 import {
   collectDagParamOverrides,
   evaluateSystemDag,
@@ -96,7 +95,7 @@ export interface V4RouteDeps {
   getEvalStore?: () => EvalSqliteStore;
 }
 
-const UNSAFE_PYTHON_PATTERNS = [
+export const UNSAFE_PYTHON_PATTERNS = [
   /\bimport\s+os\b/,
   /\bfrom\s+os\s+import\b/,
   /\bimport\s+subprocess\b/,
@@ -463,6 +462,15 @@ function asNonEmptyString(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined;
   const trimmed = val.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function asOptionalInt(val: unknown): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return Math.trunc(val);
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val.trim());
+    if (Number.isFinite(n)) return Math.trunc(n);
+  }
+  return undefined;
 }
 
 function asPlainRecord(val: unknown): Record<string, unknown> | undefined {
@@ -870,11 +878,52 @@ function applyOptionalRowFilter(
   };
 }
 
+function applyMcRunSlice(
+  dataset: TableDataset,
+  targetTimelineId?: string,
+  mcRun?: number,
+): TableDataset {
+  if (!targetTimelineId && mcRun === undefined) return dataset;
+  const colNames = extractDatasetColumnNames(dataset);
+  if (targetTimelineId && colNames.has('TimelineID')) {
+    const wanted = targetTimelineId.trim().toLowerCase();
+    const filteredRows = dataset.rows.filter(
+      (row) => String(row?.TimelineID ?? '').trim().toLowerCase() === wanted,
+    );
+    return {
+      ...dataset,
+      rows: filteredRows,
+      totalRows: filteredRows.length,
+    };
+  }
+  if (mcRun !== undefined) {
+    const mcCol = colNames.has('MC_Run')
+      ? 'MC_Run'
+      : colNames.has('MonteCarloIteration')
+        ? 'MonteCarloIteration'
+        : undefined;
+    if (mcCol) {
+      const filteredRows = dataset.rows.filter((row) => {
+        const n = toFiniteNumber(row?.[mcCol]);
+        return n !== null && Math.trunc(n) === mcRun;
+      });
+      return {
+        ...dataset,
+        rows: filteredRows,
+        totalRows: filteredRows.length,
+      };
+    }
+  }
+  return dataset;
+}
+
 function loadTableForDataInput(
   tableName: string,
   options: {
     csvDir?: string;
     inputDfDict?: Record<string, PythonTableInput>;
+    targetTimelineId?: string;
+    mcRun?: number;
     filterField?: string;
     filterEquals?: string;
     maxRows?: number;
@@ -911,7 +960,8 @@ function loadTableForDataInput(
           reason: `inputDfDict 中的表 "${matchedKey}" 格式无效，无法转为 TableDataset`,
         };
       }
-      const filtered = applyOptionalRowFilter(ds, options.filterField, options.filterEquals);
+      const sliced = applyMcRunSlice(ds, options.targetTimelineId, options.mcRun);
+      const filtered = applyOptionalRowFilter(sliced, options.filterField, options.filterEquals);
       return {
         ok: true,
         dataset: filtered,
@@ -960,9 +1010,12 @@ function loadTableForDataInput(
   const rawRows: Array<Record<string, string>> = [];
   for (const file of matchedFiles) {
     const fullPath = path.join(locatedDir, file);
+    const readOpts: { maxRows?: number; targetTimelineId?: string } = {};
+    if (options.maxRows !== undefined) readOpts.maxRows = options.maxRows;
+    if (options.targetTimelineId) readOpts.targetTimelineId = options.targetTimelineId;
     const parsed = readCsvTable(
       fullPath,
-      options.maxRows !== undefined ? { maxRows: options.maxRows } : undefined,
+      Object.keys(readOpts).length > 0 ? readOpts : undefined,
     );
     if (headers.length === 0 && parsed.headers.length > 0) {
       headers = parsed.headers;
@@ -998,7 +1051,7 @@ function loadTableForDataInput(
     return out;
   });
 
-  const dataset = applyOptionalRowFilter(
+  const slicedDataset = applyMcRunSlice(
     {
       id: `ds_${normalizedTarget}`,
       columns,
@@ -1006,6 +1059,11 @@ function loadTableForDataInput(
       rows: coercedRows,
       totalRows: coercedRows.length,
     },
+    options.targetTimelineId,
+    options.mcRun,
+  );
+  const dataset = applyOptionalRowFilter(
+    slicedDataset,
     options.filterField,
     options.filterEquals,
   );
@@ -1114,6 +1172,8 @@ async function executeSpatialNode(
     dataSourceId?: string;
     csvDir?: string;
     inputDfDict?: Record<string, PythonTableInput>;
+    targetTimelineId?: string;
+    mcRun?: number;
   },
   deps: V4RouteDeps,
 ): Promise<DagNodeExecutionOutput> {
@@ -1130,6 +1190,8 @@ async function executeSpatialNode(
         runId: ctx.runId,
         ...(ctx.dataSourceId ? { dataSourceId: ctx.dataSourceId } : {}),
         ...(ctx.csvDir ? { csvDir: ctx.csvDir } : {}),
+        ...(ctx.targetTimelineId ? { targetTimelineId: ctx.targetTimelineId } : {}),
+        ...(ctx.mcRun !== undefined ? { mcRun: ctx.mcRun } : {}),
         ...(ctx.inputDfDict !== undefined ? { inputDfDict: ctx.inputDfDict } : {}),
         ...(upstreamDataset !== undefined ? { prevOutputDf: upstreamDataset } : {}),
         params: resolvedParams,
@@ -1443,6 +1505,8 @@ async function resolveOperatorsForMetricGraph(
     runId: string;
     dataSourceId?: string;
     csvDir?: string;
+    targetTimelineId?: string;
+    mcRun?: number;
     inputDfDict?: unknown;
     globalParams?: Record<string, unknown>;
     paramOverrides?: Record<string, Record<string, unknown>>;
@@ -1497,7 +1561,7 @@ async function resolveOperatorsForMetricGraph(
       ...(nodeOverrides[node.id] ?? {}),
     };
 
-    const callKey = `${sourceOpId}::${canonicalJsonStringify(mergedOpParams)}`;
+    const callKey = `${sourceOpId}::${options.targetTimelineId ?? ''}::${options.mcRun ?? ''}::${canonicalJsonStringify(mergedOpParams)}`;
     let opRes = callMemo.get(callKey);
     if (!opRes) {
       const opBody: Record<string, unknown> = {
@@ -1505,6 +1569,8 @@ async function resolveOperatorsForMetricGraph(
         runId: options.runId,
         ...(options.dataSourceId ? { dataSourceId: options.dataSourceId } : {}),
         ...(effectiveCsvDir ? { csvDir: effectiveCsvDir } : {}),
+        ...(options.targetTimelineId ? { targetTimelineId: options.targetTimelineId } : {}),
+        ...(options.mcRun !== undefined ? { mcRun: options.mcRun } : {}),
         ...(options.inputDfDict !== undefined ? { inputDfDict: options.inputDfDict } : {}),
         params: mergedOpParams,
       };
@@ -1538,6 +1604,8 @@ async function executeMetricGraphWithOperators(
     runId: string;
     dataSourceId?: string;
     csvDir?: string;
+    targetTimelineId?: string;
+    mcRun?: number;
     inputDfDict?: unknown;
     targetSide?: string;
     globalParams?: Record<string, unknown>;
@@ -1587,6 +1655,8 @@ interface PreparedSystemDagContext {
   runId: string;
   dataSourceId?: string;
   csvDir?: string;
+  targetTimelineId?: string;
+  mcRun?: number;
   evalId?: string;
   targetSide?: string;
   globalParams: Record<string, unknown>;
@@ -1647,6 +1717,8 @@ function prepareSystemDagContext(
   const runId = asNonEmptyString(body.runId) ?? 'v4_run_default';
   const dataSourceId = asNonEmptyString(body.dataSourceId);
   const csvDir = asNonEmptyString(body.csvDir);
+  const targetTimelineId = asNonEmptyString(body.targetTimelineId);
+  const mcRun = asOptionalInt(body.mcRun);
   const evalId = asNonEmptyString(body.evalId);
   const bodyParams = asPlainRecord(body.params);
   const targetSide =
@@ -1718,6 +1790,8 @@ function prepareSystemDagContext(
       runId,
       dataSourceId,
       csvDir,
+      targetTimelineId,
+      mcRun,
       evalId,
       targetSide,
       globalParams,
@@ -1834,35 +1908,25 @@ export async function handleV4ApiRequest(
       const dataSourceId = asNonEmptyString(body.dataSourceId);
       const csvDir =
         asNonEmptyString(body.csvDir) ?? deps.resolveCsvDir?.(runId, dataSourceId);
+      const targetTimelineId = asNonEmptyString(body.targetTimelineId);
+      const mcRun = asOptionalInt(body.mcRun);
 
-      // 若注入了 V4OperatorStore 且命中自定义或已覆写算子，直接按库中最新定义执行
-      const storedSpec = deps.v4OperatorStore?.get(operatorId);
-      let result: OperatorNodeExecutionResult;
-      if (storedSpec && deps.v4OperatorStore) {
-        const rawParams = asPlainRecord(body.params);
-        const inputDfDict = asPlainRecord(body.inputDfDict) as
-          | Record<string, PythonTableInput>
-          | undefined;
-        result = await runV4Operator(storedSpec, deps.v4OperatorStore.list(), {
-          runId,
-          ...(csvDir ? { csvDir } : {}),
-          ...(inputDfDict ? { inputDfDict } : {}),
-          ...(rawParams ? { paramOverrides: rawParams } : {}),
-          cache: deps.cache,
-        });
-      } else {
-        result = await deps.runOperator(operatorId, {
-          ...body,
-          operatorId,
-          ...(csvDir ? { csvDir } : {}),
-        });
-      }
+      // 统一经由 deps.runOperator（底层走 V4OperatorExecutionService + 共享常驻 PythonWorkerPool）执行
+      const result = await deps.runOperator(operatorId, {
+        ...body,
+        operatorId,
+        runId,
+        ...(csvDir ? { csvDir } : {}),
+        ...(targetTimelineId ? { targetTimelineId } : {}),
+        ...(mcRun !== undefined ? { mcRun } : {}),
+      });
       sendJson(res, 200, { ok: true, result });
       return true;
     }
 
     if (method === 'POST' && pathname === '/api/v4/operators/reset-all-overrides') {
       const resetCount = opStore.seedBuiltins();
+      deps.cache?.clear();
       sendJson(res, 200, { ok: true, resetCount });
       return true;
     }
@@ -1878,6 +1942,7 @@ export async function handleV4ApiRequest(
         return true;
       }
       const saved = opStore.upsert(check.spec, false);
+      deps.cache?.clear();
       sendJson(res, 200, { ok: true, operator: toV4OperatorSummaryItem(saved) });
       return true;
     }
@@ -1887,6 +1952,7 @@ export async function handleV4ApiRequest(
       const operatorId = decodeURIComponent(opOverrideMatch[1]);
       try {
         const restored = opStore.resetOverride(operatorId);
+        deps.cache?.clear();
         sendJson(res, 200, {
           ok: true,
           operatorId,
@@ -1923,6 +1989,7 @@ export async function handleV4ApiRequest(
         }
         try {
           const updated = opStore.update(operatorId, patch);
+          deps.cache?.clear();
           sendJson(res, 200, { ok: true, operator: toV4OperatorSummaryItem(updated) });
         } catch (err) {
           sendError(sendJson, res, 404, err instanceof Error ? err.message : String(err));
@@ -1936,6 +2003,7 @@ export async function handleV4ApiRequest(
             sendError(sendJson, res, 404, `未找到自定义 V4 算子: ${operatorId}`);
             return true;
           }
+          deps.cache?.clear();
           sendJson(res, 200, { ok: true, operatorId, deleted: true });
         } catch (err) {
           sendError(sendJson, res, 403, err instanceof Error ? err.message : String(err));
@@ -1975,19 +2043,23 @@ export async function handleV4ApiRequest(
       const dataSourceId = asNonEmptyString(body.dataSourceId);
       const csvDir =
         asNonEmptyString(body.csvDir) ?? deps.resolveCsvDir?.(runId, dataSourceId);
+      const targetTimelineId = asNonEmptyString(body.targetTimelineId);
+      const mcRun = asOptionalInt(body.mcRun);
       const inputDfDict = asPlainRecord(body.inputDfDict) as
         | Record<string, PythonTableInput>
         | undefined;
       const globalParamOverrides = asPlainRecord(body.params);
       const paramOverrides = asNestedParamOverrides(body.paramOverrides);
 
-      // 注入数据源上下文指纹，避免相同 runId 切换 csvDir 或 inputDfDict 时误命中旧缓存
+      // 注入数据源上下文指纹，避免相同 runId 切换 csvDir / inputDfDict / targetTimelineId / mcRun 时误命中旧缓存
       const sourceContextDigest = crypto
         .createHash('sha256')
         .update(
           canonicalJsonStringify({
             csvDir: csvDir ?? null,
             inputDfDict: inputDfDict ?? null,
+            targetTimelineId: targetTimelineId ?? null,
+            mcRun: mcRun ?? null,
           }),
           'utf8',
         )
@@ -2047,6 +2119,8 @@ export async function handleV4ApiRequest(
               const loaded = loadTableForDataInput(csvTable, {
                 csvDir,
                 inputDfDict,
+                targetTimelineId,
+                mcRun,
                 filterField: asNonEmptyString(resolvedParams.filterField),
                 filterEquals:
                   resolvedParams.filterEquals !== undefined
@@ -2202,7 +2276,7 @@ export async function handleV4ApiRequest(
                 resolvedParams,
                 upstreamDataset,
                 upstreamEvidence,
-                { runId, dataSourceId, csvDir, inputDfDict },
+                { runId, dataSourceId, csvDir, targetTimelineId, mcRun, inputDfDict },
                 deps,
               );
             }
@@ -2218,6 +2292,8 @@ export async function handleV4ApiRequest(
                   runId,
                   ...(dataSourceId ? { dataSourceId } : {}),
                   ...(csvDir ? { csvDir } : {}),
+                  ...(targetTimelineId ? { targetTimelineId } : {}),
+                  ...(mcRun !== undefined ? { mcRun } : {}),
                   ...(inputDfDict !== undefined ? { inputDfDict } : {}),
                   ...(upstreamDataset !== undefined ? { prevOutputDf: upstreamDataset } : {}),
                   params: resolvedParams,
@@ -2255,6 +2331,8 @@ export async function handleV4ApiRequest(
                 const pyRes = await executePythonScript({
                   code: pythonCode,
                   ...(csvDir ? { csvDir } : {}),
+                  ...(targetTimelineId ? { targetTimelineId } : {}),
+                  ...(mcRun !== undefined ? { mcRun } : {}),
                   ...(inputDfDict !== undefined ? { inputDfDict } : {}),
                   ...(upstreamDataset !== undefined ? { prevOutputDf: upstreamDataset } : {}),
                   params: resolvedParams,
@@ -2422,6 +2500,8 @@ export async function handleV4ApiRequest(
       const runId = asNonEmptyString(body.runId) ?? 'v4_run_default';
       const dataSourceId = asNonEmptyString(body.dataSourceId);
       const csvDir = asNonEmptyString(body.csvDir);
+      const targetTimelineId = asNonEmptyString(body.targetTimelineId);
+      const mcRun = asOptionalInt(body.mcRun);
       const providedOpResults = asPlainRecord(body.operatorResults) as
         | Record<string, MetricOperatorInput>
         | undefined;
@@ -2437,6 +2517,8 @@ export async function handleV4ApiRequest(
           runId,
           dataSourceId,
           csvDir,
+          targetTimelineId,
+          mcRun,
           inputDfDict: body.inputDfDict,
           targetSide,
           globalParams,
@@ -2490,6 +2572,8 @@ export async function handleV4ApiRequest(
       const runId = asNonEmptyString(body.runId) ?? 'v4_run_default';
       const dataSourceId = asNonEmptyString(body.dataSourceId);
       const csvDir = asNonEmptyString(body.csvDir);
+      const targetTimelineId = asNonEmptyString(body.targetTimelineId);
+      const mcRun = asOptionalInt(body.mcRun);
       const providedOpResults = asPlainRecord(body.operatorResults) as
         | Record<string, MetricOperatorInput>
         | undefined;
@@ -2502,6 +2586,8 @@ export async function handleV4ApiRequest(
           runId,
           dataSourceId,
           csvDir,
+          targetTimelineId,
+          mcRun,
           inputDfDict: body.inputDfDict,
           globalParams,
           paramOverrides,
@@ -2649,6 +2735,8 @@ export async function handleV4ApiRequest(
             runId: ctx.runId,
             dataSourceId: ctx.dataSourceId,
             csvDir: ctx.csvDir,
+            targetTimelineId: ctx.targetTimelineId,
+            mcRun: ctx.mcRun,
             inputDfDict: body.inputDfDict,
             targetSide: ctx.targetSide,
             globalParams: ctx.globalParams,
@@ -2852,6 +2940,8 @@ function buildV4MetricSnapshots(
           runId: ctx.runId,
           dataSourceId: ctx.dataSourceId,
           csvDir: ctx.csvDir,
+          targetTimelineId: ctx.targetTimelineId,
+          mcRun: ctx.mcRun,
           inputDfDict: body.inputDfDict,
           globalParams: compareGlobalParams,
           paramOverrides: compareParamOverrides,

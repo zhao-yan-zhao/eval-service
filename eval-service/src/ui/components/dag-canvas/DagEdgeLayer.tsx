@@ -15,6 +15,7 @@ export interface DagEdgeLayerProps {
   edges: DagCanvasEdge[];
   graphKind: DagGraphKind;
   selectedEdgeId?: string | null;
+  highlightedNodeIds?: Set<string> | null;
   readOnly?: boolean;
   onSelectEdge?: (edgeId: string | null) => void;
   onDeleteEdge?: (edgeId: string) => void;
@@ -52,6 +53,7 @@ export function DagEdgeLayer({
   edges,
   graphKind,
   selectedEdgeId,
+  highlightedNodeIds = null,
   readOnly = false,
   onSelectEdge,
   onDeleteEdge,
@@ -245,10 +247,17 @@ export function DagEdgeLayer({
             baseStroke = '#64748b';
           }
 
+          const isDimmed =
+            Boolean(highlightedNodeIds) &&
+            !(
+              highlightedNodeIds!.has(edge.sourceNodeId) &&
+              highlightedNodeIds!.has(edge.targetNodeId)
+            );
+
           return (
             <g
               key={edge.id}
-              className="pointer-events-auto"
+              className={`pointer-events-auto transition-opacity duration-150 ${isDimmed ? 'opacity-15' : 'opacity-100'}`}
               onMouseEnter={() => setHoveredEdgeId(edge.id)}
               onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
             >
@@ -348,6 +357,8 @@ export function DagEdgeLayer({
           const hasLabel = Boolean(edge.label && edge.label.trim().length > 0);
           const hasExplicitWeight = typeof edge.weight === 'number' && Number.isFinite(edge.weight);
           const showSystemWeight = isSystemMode && (hasExplicitWeight || isSelected || isEditing);
+          // 算子/普通连线文字标签仅在鼠标悬停或选中连线时展示，避免遮挡节点与画面杂乱
+          const showHoverLabel = hasLabel && (isHovered || isSelected);
 
           const showBadge =
             showSystemWeight ||
@@ -357,7 +368,7 @@ export function DagEdgeLayer({
             isHovered ||
             effectiveStatus === 'unavailable' ||
             effectiveStatus === 'violated' ||
-            hasLabel;
+            showHoverLabel;
 
           if (!showBadge) return null;
 
@@ -446,8 +457,8 @@ export function DagEdgeLayer({
                 )
               )}
 
-              {/* 连线状态/别名徽章（非系统权重或无显式权重时展示） */}
-              {!showSystemWeight && (edge.isVirtualCollapsed || effectiveStatus === 'unavailable' || effectiveStatus === 'violated' || hasLabel) && (
+              {/* 连线状态/别名徽章（非系统权重或无显式权重时：普通文字标签仅悬停/选中展示） */}
+              {!showSystemWeight && (edge.isVirtualCollapsed || effectiveStatus === 'unavailable' || effectiveStatus === 'violated' || showHoverLabel) && (
                 <button
                   type="button"
                   onClick={(e) => {

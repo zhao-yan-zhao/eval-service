@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { locateCsvDirectory } from './csv-adapter.ts';
+import {
+  buildLightweightCsvRunModel,
+  discoverCsvDirectoryRuns,
+  locateCsvDirectory,
+} from './csv-adapter.ts';
 import {
   DEFAULT_SIMULATIONS_DIR,
   ensureSimulationsDir,
@@ -421,6 +425,69 @@ export class ImportJobManager {
 
     void (async () => {
       try {
+        // 蒙特卡洛多 Run 目录：自动拆局并按轻量元数据模式逐轮入库（避免 500MB+ UnitPositions 撑爆 eval.db）
+        if (ds.kind === 'csv_dir') {
+          const disc = discoverCsvDirectoryRuns(resolvedPath);
+          if (disc.runs.length > 1) {
+            const completedRuns = new Set(job!.completedFiles);
+            job!.totalFiles = disc.runs.length;
+            job!.totalBytes = disc.runs.length;
+            job!.processedFiles = completedRuns.size;
+            job!.processedBytes = completedRuns.size;
+            store.upsertImportJob(job!);
+            this.emitProgress(job!);
+
+            for (let idx = 0; idx < disc.runs.length; idx += 1) {
+              if (controller.signal.aborted) break;
+              const mcItem = disc.runs[idx];
+              const mcNum = mcItem.mcRun ?? idx + 1;
+              const runKey = `mc_${mcNum}_${mcItem.timelineId}`;
+              if (completedRuns.has(runKey)) continue;
+
+              const runId = this.dataSourceStore.resolveRunIdForSource(ds.id, mcNum);
+              job!.currentFile = `蒙特卡洛 Run ${mcNum}/${disc.runs.length} (${mcItem.timelineId.slice(0, 8)})`;
+              const sit = buildLightweightCsvRunModel(resolvedPath, {
+                runId,
+                targetTimelineId: mcItem.timelineId,
+                mcRun: mcNum,
+                monteCarloId: mcItem.monteCarloId ?? disc.monteCarloId,
+                scenarioName: `${ds.name || ds.scenarioName || mcItem.scenarioName || ds.id} [MC #${mcNum}]`,
+                scenarioPath: ds.path,
+              });
+              store.clearSituationRunData(runId);
+              store.saveSituationRunMetadata(sit);
+
+              completedRuns.add(runKey);
+              job!.completedFiles = Array.from(completedRuns);
+              job!.processedFiles = completedRuns.size;
+              job!.processedBytes = completedRuns.size;
+              job!.totalEventsImported = (job!.totalEventsImported ?? 0) + sit.units.size;
+              job!.updatedAt = new Date().toISOString();
+              store.upsertImportJob(job!);
+              this.emitProgress(job!);
+              await yieldEventLoop();
+            }
+
+            if (controller.signal.aborted) {
+              job!.status = abortEntry.reason === 'pause' ? 'paused' : 'cancelled';
+              job!.error = abortEntry.reason === 'pause' ? '已由用户暂停，保留断点检查点' : '任务已取消';
+              job!.updatedAt = new Date().toISOString();
+              store.upsertImportJob(job!);
+              this.emitProgress(job!);
+              return;
+            }
+
+            job!.status = 'completed';
+            job!.currentFile = undefined;
+            job!.processedFiles = disc.runs.length;
+            job!.processedBytes = disc.runs.length;
+            job!.updatedAt = new Date().toISOString();
+            store.upsertImportJob(job!);
+            this.emitProgress(job!);
+            return;
+          }
+        }
+
         const runId = this.dataSourceStore.resolveRunIdForSource(ds.id);
         const situation =
           ds.kind === 'csv_dir'

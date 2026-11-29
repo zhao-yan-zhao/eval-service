@@ -231,7 +231,7 @@ else:
         seconds = {}
         if not assigned.empty and not positions.empty and {"Time", "UnitID"}.issubset(positions.columns):
             pos = positions[["Time", "UnitID"]].copy()
-            pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+            pos["Time"] = parse_f1_time(pos["Time"])
             pos = pos.dropna(subset=["Time"]).merge(assigned[["MissionID", "UnitID"]].drop_duplicates(), on="UnitID")
             if not pos.empty:
                 per_unit = {uid: g.set_index("Time").resample("5s").size() for uid, g in pos.groupby("UnitID")}
@@ -349,7 +349,7 @@ if base is None or not {"分方", "完成比", "持续时间", "投入单元"}.i
             seconds = {}
             if not assigned.empty and not positions.empty and {"Time", "UnitID"}.issubset(positions.columns):
                 pos = positions[["Time", "UnitID"]].copy()
-                pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+                pos["Time"] = parse_f1_time(pos["Time"])
                 pos = pos.dropna(subset=["Time"]).merge(assigned[["MissionID", "UnitID"]].drop_duplicates(), on="UnitID")
                 if not pos.empty:
                     per = {u: g.set_index("Time").resample("5s").size() for u, g in pos.groupby("UnitID")}
@@ -461,7 +461,7 @@ else:
     unit_series = {}
     if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
         pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-        pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+        pos["Time"] = parse_f1_time(pos["Time"])
         for c in ["UnitLongitude", "UnitLatitude"]:
             pos[c] = pd.to_numeric(pos[c], errors="coerce")
         pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -516,7 +516,7 @@ else:
     output_df = pd.DataFrame(rows)[COLS] if rows else pd.DataFrame(columns=COLS)
 
 for c in ["进入阵位时间", "离开阵位时间"]:
-    output_df[c] = pd.to_datetime(output_df[c], errors="coerce").dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
+    output_df[c] = parse_f1_time(output_df[c]).dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
 `.trim(),
   },
 
@@ -621,7 +621,7 @@ else:
         unit_series = {}
         if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
             pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-            pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+            pos["Time"] = parse_f1_time(pos["Time"])
             for c in ["UnitLongitude", "UnitLatitude"]:
                 pos[c] = pd.to_numeric(pos[c], errors="coerce")
             pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -767,7 +767,7 @@ if base is None or not {"分方", "完成比", "保持阵位秒数", "损失单�
             seconds = {}
             if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
                 pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-                pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+                pos["Time"] = parse_f1_time(pos["Time"])
                 for c in ["UnitLongitude", "UnitLatitude"]:
                     pos[c] = pd.to_numeric(pos[c], errors="coerce")
                 pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -926,7 +926,7 @@ else:
     unit_series = {}
     if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
         pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-        pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+        pos["Time"] = parse_f1_time(pos["Time"])
         for c in ["UnitLongitude", "UnitLatitude"]:
             pos[c] = pd.to_numeric(pos[c], errors="coerce")
         pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -980,7 +980,7 @@ else:
     output_df = pd.DataFrame(rows)[COLS] if rows else pd.DataFrame(columns=COLS)
 
 for c in ["进入阵位时间", "离开阵位时间"]:
-    output_df[c] = pd.to_datetime(output_df[c], errors="coerce").dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
+    output_df[c] = parse_f1_time(output_df[c]).dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
 `.trim(),
   },
 
@@ -1108,7 +1108,7 @@ else:
         seconds = {}
         if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
             pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-            pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+            pos["Time"] = parse_f1_time(pos["Time"])
             for c in ["UnitLongitude", "UnitLatitude"]:
                 pos[c] = pd.to_numeric(pos[c], errors="coerce")
             pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -1274,7 +1274,7 @@ if base is None or not {"分方", "完成比", "保持阵位秒数", "损失单�
             seconds = {}
             if not assigned.empty and not positions.empty and {"Time", "UnitID", "UnitLongitude", "UnitLatitude"}.issubset(positions.columns):
                 pos = positions[["Time", "UnitID", "UnitLongitude", "UnitLatitude"]].copy()
-                pos["Time"] = pd.to_datetime(pos["Time"], errors="coerce")
+                pos["Time"] = parse_f1_time(pos["Time"])
                 for c in ["UnitLongitude", "UnitLatitude"]:
                     pos[c] = pd.to_numeric(pos[c], errors="coerce")
                 pos = pos.dropna(subset=["Time", "UnitID", "UnitLongitude", "UnitLatitude"]).merge(
@@ -1399,7 +1399,7 @@ else:
             df = df.iloc[0:0]
 
     if not df.empty and "Time" in df.columns:
-        df["Time"] = pd.to_datetime(df["Time"], errors="coerce")
+        df["Time"] = parse_f1_time(df["Time"])
 
     keep = C(df, "IdentificationStatus", "").astype(str).isin(DET_STATUS) if "IdentificationStatus" in df.columns else pd.Series(True, index=df.index)
     df = df.loc[keep].copy()
@@ -1605,7 +1605,7 @@ else:
             df = df.iloc[0:0]
 
     if not df.empty and "Time" in df.columns:
-        df["Time"] = pd.to_datetime(df["Time"], errors="coerce")
+        df["Time"] = parse_f1_time(df["Time"])
 
     keep = C(df, "IdentificationStatus", "").astype(str).isin(IDT_STATUS) if "IdentificationStatus" in df.columns else pd.Series(True, index=df.index)
     df = df.loc[keep].copy()
@@ -1805,7 +1805,7 @@ def _first_series(df, key, time_col="Time"):
     if df.empty or key not in df.columns or time_col not in df.columns:
         return pd.Series(dtype="datetime64[ns]", name=time_col)
     d = df.copy()
-    d[time_col] = pd.to_datetime(d[time_col], errors="coerce")
+    d[time_col] = parse_f1_time(d[time_col])
     return d.groupby(key, sort=False)[time_col].first().rename_axis("UnitID")
 
 DET_STATUS = {"KnownDomain", "KnownType", "KnownClass", "PreciseID"}
@@ -1833,7 +1833,7 @@ if not det.empty and "ContactID" in det.columns:
         else:
             d = d.iloc[0:0]
     if not d.empty and "Time" in d.columns:
-        d["Time"] = pd.to_datetime(d["Time"], errors="coerce")
+        d["Time"] = parse_f1_time(d["Time"])
     if not d.empty:
         if "SensorPlatformID" in d.columns and len(u_side_map):
             d["_exec_side"] = d["SensorPlatformID"].map(u_side_map)
@@ -1910,7 +1910,7 @@ else:
     for col in ["DetectionTime", "IdentificationTime", "FiringTime", "DestroyedTime"]:
         if col not in chain.columns:
             chain[col] = pd.NaT
-        chain[col] = pd.to_datetime(chain[col], errors="coerce")
+        chain[col] = parse_f1_time(chain[col])
     for col in ["发现平台", "识别平台", "齐射单元", "致命武器", "DetExecSide", "IdtExecSide", "FireExecSide"]:
         if col not in chain.columns:
             chain[col] = np.nan
@@ -1944,7 +1944,7 @@ else:
     output_df = chain.reset_index(drop=True)[COLS]
 
     for c in ["发现时间", "识别时间", "齐射时间", "毁伤时间"]:
-        output_df[c] = pd.to_datetime(output_df[c], errors="coerce").dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
+        output_df[c] = parse_f1_time(output_df[c]).dt.strftime("%Y-%m-%d %H:%M:%S").fillna("")
 `.trim(),
   },
 
@@ -1993,7 +1993,7 @@ if base is None or not {"目标型号", "杀伤闭环总时长"}.issubset(base.c
             else:
                 d = d.iloc[0:0]
         if not d.empty:
-            d["Time"] = pd.to_datetime(d["Time"], errors="coerce")
+            d["Time"] = parse_f1_time(d["Time"])
             st = C(d, "IdentificationStatus", "").astype(str) if "IdentificationStatus" in d.columns else pd.Series("KnownClass", index=d.index)
             t_det = d.loc[st.isin({"KnownDomain", "KnownType", "KnownClass", "PreciseID"})].groupby("ContactActualUnitID", sort=False)["Time"].first()
             t_idt = d.loc[st.isin({"KnownClass", "PreciseID"})].groupby("ContactActualUnitID", sort=False)["Time"].first()
@@ -2006,7 +2006,7 @@ if base is None or not {"目标型号", "杀伤闭环总时长"}.issubset(base.c
 
     if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
         ud = destroyed.copy()
-        ud["Time"] = pd.to_datetime(ud["Time"], errors="coerce")
+        ud["Time"] = parse_f1_time(ud["Time"])
         t_dest = ud.groupby("UnitID", sort=False)["Time"].first()
     else:
         t_dest = pd.Series(dtype="datetime64[ns]")
@@ -2016,9 +2016,9 @@ if base is None or not {"目标型号", "杀伤闭环总时长"}.issubset(base.c
         base = pd.DataFrame(columns=["目标型号", "杀伤闭环总时长"])
     else:
         chain = pd.DataFrame(index=pd.Index(ids, name="UnitID"))
-        chain["DetectionTime"] = pd.to_datetime(t_det.reindex(ids), errors="coerce")
-        chain["IdentificationTime"] = pd.to_datetime(t_idt.reindex(ids), errors="coerce")
-        chain["DestroyedTime"] = pd.to_datetime(t_dest.reindex(ids), errors="coerce")
+        chain["DetectionTime"] = parse_f1_time(t_det.reindex(ids))
+        chain["IdentificationTime"] = parse_f1_time(t_idt.reindex(ids))
+        chain["DestroyedTime"] = parse_f1_time(t_dest.reindex(ids))
         fix_mask = chain["DetectionTime"].isna() | (chain["DetectionTime"] > chain["IdentificationTime"])
         chain.loc[fix_mask, "DetectionTime"] = chain.loc[fix_mask, "IdentificationTime"]
         chain["杀伤闭环总时长"] = (chain["DestroyedTime"] - chain["DetectionTime"]).dt.total_seconds()
@@ -2346,9 +2346,9 @@ else:
 
     dest_time = pd.Series(dtype="datetime64[ns]")
     if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
-        dest_time = pd.to_datetime(destroyed["Time"], errors="coerce").groupby(destroyed["UnitID"].astype(str)).first()
+        dest_time = parse_f1_time(destroyed["Time"]).groupby(destroyed["UnitID"].astype(str)).first()
     if "Time" in df.columns:
-        launch = pd.to_datetime(df["Time"], errors="coerce")
+        launch = parse_f1_time(df["Time"])
         df["飞行时间"] = (w_str.map(dest_time) - launch).dt.total_seconds()
     else:
         df["飞行时间"] = np.nan
@@ -2490,8 +2490,8 @@ else:
 
     dt = pd.Series(dtype="datetime64[ns]")
     if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
-        dt = pd.to_datetime(destroyed["Time"], errors="coerce").groupby(destroyed["UnitID"].astype(str)).first()
-    d["_flight"] = (w_str.map(dt) - pd.to_datetime(d["Time"], errors="coerce")).dt.total_seconds() if "Time" in d.columns else np.nan
+        dt = parse_f1_time(destroyed["Time"]).groupby(destroyed["UnitID"].astype(str)).first()
+    d["_flight"] = (w_str.map(dt) - parse_f1_time(d["Time"])).dt.total_seconds() if "Time" in d.columns else np.nan
     dcol = next((x for x in ["TargetContactRangeHoriz_nm", "TargetContactRangeSlant_nm", "Range"] if x in d.columns), None)
     d["_dist"] = pd.to_numeric(d[dcol], errors="coerce") if dcol else np.nan
     d["_side"] = _pick(d, ["FiringUnitSide", "UnitSide", "Side"], default="未知")
@@ -2632,8 +2632,8 @@ else:
 
     dt = pd.Series(dtype="datetime64[ns]")
     if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
-        dt = pd.to_datetime(destroyed["Time"], errors="coerce").groupby(destroyed["UnitID"].astype(str)).first()
-    d["_flight"] = (w_str.map(dt) - pd.to_datetime(d["Time"], errors="coerce")).dt.total_seconds() if "Time" in d.columns else np.nan
+        dt = parse_f1_time(destroyed["Time"]).groupby(destroyed["UnitID"].astype(str)).first()
+    d["_flight"] = (w_str.map(dt) - parse_f1_time(d["Time"])).dt.total_seconds() if "Time" in d.columns else np.nan
     dcol = next((x for x in ["TargetContactRangeHoriz_nm", "TargetContactRangeSlant_nm", "Range"] if x in d.columns), None)
     d["_dist"] = pd.to_numeric(d[dcol], errors="coerce") if dcol else np.nan
     d["_side"] = _pick(d, ["FiringUnitSide", "UnitSide", "Side"], default="未知")

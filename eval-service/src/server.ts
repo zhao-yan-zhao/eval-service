@@ -15,7 +15,11 @@ import {
   type SimulationDataSource,
 } from './adapters/data-source-store.ts';
 import { ImportJobManager } from './adapters/import-job-manager.ts';
-import { locateCsvDirectory } from './adapters/csv-adapter.ts';
+import {
+  discoverCsvDirectoryRuns,
+  buildLightweightCsvRunModel,
+  locateCsvDirectory,
+} from './adapters/csv-adapter.ts';
 import {
   buildRunSourceProfile,
   isSafePreviewQuery,
@@ -29,7 +33,11 @@ import type {
 } from './core/types.ts';
 import { EffectStore } from './effects/store.ts';
 import { DagNodeCache } from './engine/dag-executor.ts';
-import { handleV4ApiRequest, type V4RouteDeps } from './engine/v4-routes.ts';
+import {
+  UNSAFE_PYTHON_PATTERNS,
+  handleV4ApiRequest,
+  type V4RouteDeps,
+} from './engine/v4-routes.ts';
 import { MetricGraphStore } from './indicators/metric-graph-store.ts';
 import { getOperatorPipelineBlueprint } from './operators/blueprints.ts';
 import {
@@ -50,9 +58,9 @@ import {
 import { executeFormulaOrAggPreview } from './operators/pipeline-engine.ts';
 import { deriveContractFromNodes, extractRunTableDataset } from './operators/pipeline-utils.ts';
 import {
+  V4OperatorExecutionService,
   disposeV4OperatorPool,
   listV4OperatorSummaries,
-  runV4OperatorById,
 } from './operators/v4/index.ts';
 import { V4OperatorStore } from './operators/v4/store.ts';
 import { RealtimeMonitor } from './realtime/monitor.ts';
@@ -263,19 +271,22 @@ export async function createEvalApp(deps?: EvalServerDeps) {
               runs: scStats.counts.runs ?? 0,
               events: scStats.counts.events ?? 0,
               unitStates: scStats.counts.unitStates ?? 0,
-              evaluations: scStats.counts.evaluations ?? 0,
+              evaluations: scStats.counts.v4Evaluations ?? 0,
               v4Evaluations: scStats.counts.v4Evaluations ?? 0,
+              v4McBatches: scStats.counts.v4McBatches ?? 0,
               realtimeCards: scStats.counts.realtimeCards ?? 0,
               operatorPipelines: opStats.counts.operatorPipelines ?? 0,
               v4Operators: opStats.counts.v4Operators ?? 0,
+              v4BuiltinOperators: opStats.counts.v4BuiltinOperators ?? 0,
+              v4CustomOperators: opStats.counts.v4CustomOperators ?? 0,
               v4Effects: opStats.counts.v4Effects ?? 0,
               v4MetricGraphs: opStats.counts.v4MetricGraphs ?? 0,
               v4SystemDags: opStats.counts.v4SystemDags ?? 0,
               v4Components: opStats.counts.v4Components ?? 0,
-              builtinOperators: opStats.counts.v4Operators ?? 0,
-              customOperators: opStats.counts.customOperators ?? 0,
+              builtinOperators: opStats.counts.v4BuiltinOperators ?? 0,
+              customOperators: opStats.counts.v4CustomOperators ?? 0,
               totalOperators: opStats.counts.v4Operators ?? 0,
-              operatorOverrides: opStats.counts.operatorOverrides ?? 0,
+              operatorOverrides: 0,
               indicators: opStats.counts.v4MetricGraphs ?? 0,
               systems: opStats.counts.v4SystemDags ?? 0,
             },
@@ -312,16 +323,21 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     deps?.metricGraphStore ?? new MetricGraphStore(undefined, { sqliteStore: operatorSqliteStore });
   const systemDagStore = deps?.systemDagStore ?? new SystemDagStore(operatorSqliteStore, effectStore);
   const componentStore = deps?.componentStore ?? new ComponentRegistryStore(operatorSqliteStore);
+  // ─── V4 全链路 DAG 中台统一执行门面与共享缓存 ───
+  const v4Cache = new DagNodeCache();
+  const v4ExecutionService = new V4OperatorExecutionService({
+    operatorStore: v4OperatorStore,
+    cache: v4Cache,
+  });
   const monitor = new RealtimeMonitor({
     sqliteStore: scenarioSqliteStore,
     systemDagStore,
     effectStore,
     metricGraphStore,
+    v4ExecutionService,
   });
   const distUiDir = deps?.distUiDir ?? path.join(EVAL_SERVICE_ROOT, 'dist-ui');
 
-  // ─── V4 全链路 DAG 中台依赖 ───
-  const v4Cache = new DagNodeCache();
   const resolveV4CsvDir = (runId?: string, dataSourceId?: string): string | undefined => {
     const checkDir = (rawPath?: string): string | undefined => {
       if (!rawPath) return undefined;
@@ -383,7 +399,42 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     systemDagStore,
     v4OperatorStore,
     cache: v4Cache,
-    listOperators: (opts) => listV4OperatorSummaries(opts),
+    listOperators: (opts) => {
+      const stored = v4OperatorStore.list(
+        opts?.layer === 'fact' ? { layer: 'fact' } : undefined,
+      );
+      if (stored.length > 0 || operatorSqliteStore.getMeta('is_blank') === '1') {
+        return stored.map((spec) => {
+          const outCols = Array.isArray(spec.outputColumns) ? spec.outputColumns : [];
+          return {
+            id: spec.id,
+            name: spec.name,
+            chapter: spec.chapter ?? 0,
+            category: spec.category,
+            militaryLevel: spec.militaryLevel,
+            domainTag: spec.domainTag,
+            description: spec.description ?? '',
+            layer: spec.layer ?? 'fact',
+            engineKind: spec.engineKind ?? 'python_script',
+            isBuiltin: Boolean(spec.isBuiltin),
+            requiredTables: Array.isArray(spec.requiredTables) ? spec.requiredTables : [],
+            optionalTables: Array.isArray(spec.optionalTables) ? spec.optionalTables : [],
+            ...(spec.upstreamOperatorId ? { upstreamOperatorId: spec.upstreamOperatorId } : {}),
+            ...(spec.tableColumns ? { tableColumns: spec.tableColumns } : {}),
+            parameterPorts: Array.isArray(spec.parameterPorts) ? spec.parameterPorts : [],
+            outputColumns: outCols.map((col) =>
+              typeof col === 'string' ? { name: col, type: 'string' } : col,
+            ),
+            outputColumnNames: outCols.map((col) =>
+              typeof col === 'string' ? col : String((col as { name?: string }).name ?? ''),
+            ),
+            pythonCode: spec.pythonCode ?? '',
+            ...(spec.updatedAt ? { updatedAt: spec.updatedAt } : {}),
+          };
+        });
+      }
+      return listV4OperatorSummaries(opts);
+    },
     listComponents: () => componentStore.list(),
     resolveCsvDir: resolveV4CsvDir,
     getEvalStore: () => sqliteStore,
@@ -401,12 +452,30 @@ export async function createEvalApp(deps?: EvalServerDeps) {
         body.params && typeof body.params === 'object' && !Array.isArray(body.params)
           ? (body.params as Record<string, unknown>)
           : undefined;
-      return runV4OperatorById(operatorId, {
+      const targetTimelineId =
+        typeof body.targetTimelineId === 'string' && body.targetTimelineId.trim()
+          ? body.targetTimelineId.trim()
+          : undefined;
+      const rawMcRun = body.mcRun;
+      const mcRun =
+        typeof rawMcRun === 'number' && Number.isFinite(rawMcRun)
+          ? Math.trunc(rawMcRun)
+          : typeof rawMcRun === 'string' && rawMcRun.trim() !== '' && Number.isFinite(Number(rawMcRun))
+            ? Math.trunc(Number(rawMcRun))
+            : undefined;
+      const prevOutputDf =
+        body.prevOutputDf && typeof body.prevOutputDf === 'object'
+          ? (body.prevOutputDf as TableDataset)
+          : undefined;
+      return v4ExecutionService.runOperator(operatorId, {
         runId,
         ...(csvDir ? { csvDir } : {}),
+        ...(targetTimelineId ? { targetTimelineId } : {}),
+        ...(mcRun !== undefined ? { mcRun } : {}),
         ...(body.inputDfDict && typeof body.inputDfDict === 'object'
           ? { inputDfDict: body.inputDfDict as Record<string, any> }
           : {}),
+        ...(prevOutputDf ? { prevOutputDf } : {}),
         ...(rawParams ? { paramOverrides: rawParams } : {}),
         cache: v4Cache,
       });
@@ -486,7 +555,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     metricGraphStore.rebindSqliteStore(newOpStore);
     systemDagStore.rebindSqliteStore(newOpStore);
     componentStore.rebindSqliteStore(newOpStore);
-    v4Cache.clear();
+    v4ExecutionService.invalidateCache();
   };
 
   const switchActiveDatabase = (
@@ -520,6 +589,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
       }
       scenarioSqliteStore = new EvalSqliteStore(newDbPath, { autoSeed: false });
       sourceProfileCache.clear();
+      v4ExecutionService.invalidateCache();
       monitor.rebindSqliteStore(scenarioSqliteStore);
       return {
         ok: true,
@@ -743,7 +813,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
                 ? 'operator'
                 : 'scenario');
 
-          const effectiveDbType = createType === 'all' ? 'operator' : createType;
+          const effectiveDbType = createType === 'all' ? 'hybrid' : createType;
           newStore.setMeta('db_type', effectiveDbType);
           newStore.setMeta('is_initialized', '1');
           newStore.setMeta('is_blank', body.template === 'empty' ? '1' : '0');
@@ -808,7 +878,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           cloneDatabaseFile(srcStore.dbPath, targetPath);
           try {
             const clonedStore = new EvalSqliteStore(targetPath, { autoSeed: false });
-            clonedStore.setMeta('db_type', cloneType === 'all' ? 'operator' : cloneType);
+            clonedStore.setMeta('db_type', cloneType === 'all' ? 'hybrid' : cloneType);
             clonedStore.checkpoint();
             clonedStore.close();
           } catch {}
@@ -979,9 +1049,10 @@ export async function createEvalApp(deps?: EvalServerDeps) {
               }
             }
           } else {
-            // 默认与生产运行模式：优先由 sqliteStore 提供，回退至全局文件
+            // 默认与生产运行模式：优先由 sqliteStore 提供；非空白库才允许回退至磁盘内置种子
             pipeline = sqliteStore.getOperatorPipeline(opId);
-            if (!pipeline && fs.existsSync(OPERATOR_PIPELINES_FILE)) {
+            const isBlankOpDb = operatorSqliteStore.getMeta('is_blank') === '1';
+            if (!pipeline && !isBlankOpDb && fs.existsSync(OPERATOR_PIPELINES_FILE)) {
               const raw = fs.readFileSync(OPERATOR_PIPELINES_FILE, 'utf-8');
               const data = JSON.parse(raw);
               if (data && data[opId]) {
@@ -1065,10 +1136,31 @@ export async function createEvalApp(deps?: EvalServerDeps) {
               }
               return port;
             });
+            const hasTableColumns =
+              derived.tableColumns && Object.keys(derived.tableColumns).length > 0;
+            const hasOutputColumns =
+              Array.isArray(derived.outputColumns) && derived.outputColumns.length > 0;
+            let safePythonCode: string | undefined;
+            if (typeof derived.pythonCode === 'string' && derived.pythonCode.trim().length > 0) {
+              const unsafePat = UNSAFE_PYTHON_PATTERNS.find((pat) =>
+                pat.test(derived.pythonCode!),
+              );
+              if (!unsafePat) {
+                safePythonCode = derived.pythonCode;
+              } else {
+                derived.discrepancyNotes.push(
+                  `跳过 pythonCode 同步：包含受限危险调用 ${unsafePat.source}`,
+                );
+              }
+            }
             v4OperatorStore.update(body.operatorId, {
               requiredTables: mergedRequiredTables,
+              ...(hasTableColumns ? { tableColumns: derived.tableColumns } : {}),
+              ...(hasOutputColumns ? { outputColumns: derived.outputColumns } : {}),
               parameterPorts: updatedPorts,
+              ...(safePythonCode !== undefined ? { pythonCode: safePythonCode } : {}),
             });
+            v4ExecutionService.invalidateCache();
           }
 
           sendJson(res, 200, {
@@ -1525,12 +1617,72 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           return;
         }
         try {
+          const body = await readJsonBody<{ targetTimelineId?: string; metadataOnly?: boolean }>(req).catch(
+            () => ({} as { targetTimelineId?: string; metadataOnly?: boolean }),
+          );
+          if (ds.kind === 'csv_dir' && !body.targetTimelineId) {
+            const disc = discoverCsvDirectoryRuns(resolvedPath);
+            if (disc.runs.length > 1) {
+              const importedRuns: Array<{
+                runId: string;
+                timelineId: string;
+                mcRun: number;
+                unitCount: number;
+                sides: string[];
+              }> = [];
+              for (let idx = 0; idx < disc.runs.length; idx += 1) {
+                const r = disc.runs[idx];
+                const mcNum = r.mcRun ?? idx + 1;
+                const runId = dataSourceStore.resolveRunIdForSource(ds.id, mcNum);
+                const sit =
+                  body.metadataOnly === false
+                    ? await buildSituationModel({
+                        runId,
+                        csvDir: resolvedPath,
+                        targetTimelineId: r.timelineId,
+                        scenarioPath: ds.path,
+                      })
+                    : buildLightweightCsvRunModel(resolvedPath, {
+                        runId,
+                        targetTimelineId: r.timelineId,
+                        mcRun: mcNum,
+                        monteCarloId: r.monteCarloId ?? disc.monteCarloId,
+                        scenarioName: `${ds.name || ds.scenarioName || r.scenarioName || ds.id} [MC #${mcNum}]`,
+                        scenarioPath: ds.path,
+                      });
+                if (body.metadataOnly === false) {
+                  sit.scenarioName = `${ds.name || ds.scenarioName || sit.scenarioName || ds.id} [MC #${mcNum}]`;
+                  sqliteStore.saveSituationRun(sit);
+                } else {
+                  sqliteStore.saveSituationRunMetadata(sit);
+                }
+                importedRuns.push({
+                  runId: sit.runId,
+                  timelineId: r.timelineId,
+                  mcRun: mcNum,
+                  unitCount: sit.units.size,
+                  sides: sit.sides,
+                });
+              }
+              sendJson(res, 200, {
+                ok: true,
+                isMonteCarlo: true,
+                monteCarloId: disc.monteCarloId,
+                importedRunCount: importedRuns.length,
+                runId: importedRuns[0]?.runId,
+                runs: importedRuns,
+              });
+              return;
+            }
+          }
+
           const runId = dataSourceStore.resolveRunIdForSource(ds.id);
           let situation;
           if (ds.kind === 'csv_dir') {
             situation = await buildSituationModel({
               runId,
               csvDir: resolvedPath,
+              targetTimelineId: body.targetTimelineId,
               scenarioPath: ds.path,
             });
           } else {
@@ -1569,7 +1721,9 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           const runId = decodeURIComponent(runDelMatch[1]);
           const isAsync = reqUrl.searchParams.get('async') === 'true';
           if (isAsync) {
-            const existingRun = sqliteStore.listRuns().find((r) => r.runId === runId);
+            const existingRun = (
+              sqliteStore.listRuns() as Array<{ runId: string; scenarioName?: string }>
+            ).find((r) => r.runId === runId);
             const job = await importJobManager.startDeleteRunJob(runId, existingRun?.scenarioName);
             sendJson(res, 200, { ok: true, job });
             return;
@@ -1589,6 +1743,8 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           scenarioName?: string;
           path?: string;
           text?: string;
+          targetTimelineId?: string;
+          metadataOnly?: boolean;
           unitPrices?: Record<string, number>;
           criteriaResults?: Record<string, boolean>;
         }>(req);
@@ -1631,9 +1787,60 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           situation.scenarioName = body.scenarioName || 'BS 状态帧样例 (bs-frames-sample.jsonl)';
         } else if (body.kind === 'csv_dir') {
           if (!body.path) throw new Error('csv_dir 模式必须提供 path');
+          if (!body.targetTimelineId) {
+            const disc = discoverCsvDirectoryRuns(body.path);
+            if (disc.runs.length > 1) {
+              const importedRuns: Array<{ runId: string; timelineId: string; mcRun: number; unitCount: number; sides: string[] }> = [];
+              for (const r of disc.runs) {
+                const mcNum = r.mcRun ?? 1;
+                const mcRunId = `${runId}_mc${mcNum}`;
+                const sit =
+                  body.metadataOnly === false
+                    ? await buildSituationModel({
+                        runId: mcRunId,
+                        csvDir: body.path,
+                        targetTimelineId: r.timelineId,
+                        scenarioPath: body.path,
+                        unitPrices: body.unitPrices,
+                        criteriaResults: body.criteriaResults,
+                      })
+                    : buildLightweightCsvRunModel(body.path, {
+                        runId: mcRunId,
+                        targetTimelineId: r.timelineId,
+                        mcRun: mcNum,
+                        monteCarloId: r.monteCarloId ?? disc.monteCarloId,
+                        scenarioName: `${body.scenarioName || r.scenarioName || 'MC_Run'} [MC #${mcNum}]`,
+                        scenarioPath: body.path,
+                      });
+                if (body.metadataOnly === false) {
+                  sit.scenarioName = `${body.scenarioName || sit.scenarioName || 'MC_Run'} [MC #${mcNum}]`;
+                  sqliteStore.saveSituationRun(sit);
+                } else {
+                  sqliteStore.saveSituationRunMetadata(sit);
+                }
+                importedRuns.push({
+                  runId: sit.runId,
+                  timelineId: r.timelineId,
+                  mcRun: mcNum,
+                  unitCount: sit.units.size,
+                  sides: sit.sides,
+                });
+              }
+              sendJson(res, 200, {
+                ok: true,
+                isMonteCarlo: true,
+                monteCarloId: disc.monteCarloId,
+                importedRunCount: importedRuns.length,
+                runId: importedRuns[0]?.runId,
+                runs: importedRuns,
+              });
+              return;
+            }
+          }
           situation = await buildSituationModel({
             runId,
             csvDir: body.path,
+            targetTimelineId: body.targetTimelineId,
             unitPrices: body.unitPrices,
             criteriaResults: body.criteriaResults,
           });
@@ -1755,21 +1962,32 @@ export async function createEvalApp(deps?: EvalServerDeps) {
         const profile = buildRunSourceProfile({
           situation: sit,
           catalog,
-          operators: v4OperatorStore.list().map((op) => ({
-            id: op.id,
-            name: op.name,
-            category: op.category,
-            description: op.description,
-            readiness: 'batch_a_ready' as const,
-            requiredDataSources: ['csv' as const],
-            outputType: 'score' as const,
-            unit: '',
-            defaultOptimalDirection: 'larger_is_better' as const,
-            f1FieldContract: {
-              csvTables: op.requiredTables,
-              csvColumns: op.outputColumns,
-            },
-          })),
+          operators: v4OperatorStore.list().map((op) => {
+            const inputCsvColumns = op.tableColumns
+              ? [
+                  ...new Set(
+                    Object.values(op.tableColumns)
+                      .flat()
+                      .filter((c): c is string => typeof c === 'string' && c.trim().length > 0),
+                  ),
+                ]
+              : [];
+            return {
+              id: op.id,
+              name: op.name,
+              category: op.category,
+              description: op.description,
+              readiness: 'batch_a_ready' as const,
+              requiredDataSources: ['csv' as const],
+              outputType: 'score' as const,
+              unit: '',
+              defaultOptimalDirection: 'larger_is_better' as const,
+              f1FieldContract: {
+                csvTables: op.requiredTables,
+                csvColumns: inputCsvColumns,
+              },
+            };
+          }),
           previewTable: rawPreviewTable,
           previewLimit,
         });
@@ -1965,6 +2183,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
       return sqliteStore;
     },
     v4OperatorStore,
+    v4ExecutionService,
     effectStore,
     metricGraphStore,
     systemDagStore,
@@ -1977,6 +2196,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
         c.end();
       }
       sseClients.clear();
+      await v4ExecutionService.dispose().catch(() => {});
       await disposeV4OperatorPool().catch(() => {});
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -49,6 +49,7 @@ const TABS: Array<{ key: TabKey; label: string; short: string; icon: typeof Gaug
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('cockpit');
+  const [drillTrail, setDrillTrail] = useState<Array<{ tab: TabKey; label: string }>>([]);
   const [visitedTabs, setVisitedTabs] = useState<Set<TabKey>>(() => new Set(['cockpit']));
   const [operators, setOperators] = useState<V4OperatorItem[]>([]);
   const [effects, setEffects] = useState<EffectDefinition[]>([]);
@@ -201,7 +202,10 @@ export function App() {
                     type="button"
                     aria-selected={selected}
                     aria-controls={`panel-${t.key}`}
-                    onClick={() => setActiveTab(t.key)}
+                    onClick={() => {
+                      setActiveTab(t.key);
+                      setDrillTrail([]);
+                    }}
                     className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-medium transition sm:px-3 sm:text-[13px] ${
                       selected
                         ? 'border-blue-500 bg-blue-500/10 text-blue-300'
@@ -219,8 +223,53 @@ export function App() {
         </div>
       </header>
 
-      {/* 主内容视窗 */}
-      <main className="mx-auto max-w-[1440px] px-4 py-4">
+      {/* 主内容视窗：三库工作台自动铺满全屏宽度，其余页面保持 1440px 阅读居中 */}
+      <main
+        className={
+          activeTab === 'operators' || activeTab === 'indicators' || activeTab === 'systems'
+            ? 'w-full px-3 py-2.5'
+            : 'mx-auto max-w-[1440px] px-4 py-4'
+        }
+      >
+        {drillTrail.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#30363d] bg-[#161b22]/90 px-3 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-slate-300">
+              <span className="text-[11px] text-slate-400">跨库溯源路径:</span>
+              {drillTrail.map((step, idx) => (
+                <React.Fragment key={`${step.tab}-${idx}`}>
+                  {idx > 0 && <span className="text-slate-600">/</span>}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(step.tab);
+                      setDrillTrail((prev) => prev.slice(0, idx));
+                    }}
+                    className="rounded border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] font-medium text-cyan-300 transition hover:border-cyan-500/60 hover:text-cyan-200 cursor-pointer"
+                  >
+                    {step.label}
+                  </button>
+                </React.Fragment>
+              ))}
+              <span className="text-slate-600">/</span>
+              <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-200">
+                {TABS.find((t) => t.key === activeTab)?.label ?? activeTab}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const prevStep = drillTrail[drillTrail.length - 1];
+                if (prevStep) {
+                  setActiveTab(prevStep.tab);
+                  setDrillTrail((prev) => prev.slice(0, -1));
+                }
+              }}
+              className="rounded border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-[11px] text-slate-300 transition hover:border-slate-500 hover:text-white cursor-pointer"
+            >
+              返回上一层
+            </button>
+          </div>
+        )}
         {initError && (
           <div className="mb-3 rounded-md border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
             连接评估后端失败：{initError}（请确认已启动 `npm start` 或检查 `/api/health`）
@@ -297,6 +346,10 @@ export function App() {
                     initialOperators={operators}
                     initialMetricGraphs={metricGraphs}
                     onDrillDownToOperator={(operatorId) => {
+                      setDrillTrail((prev) => [
+                        ...prev.filter((item) => item.tab !== 'indicators'),
+                        { tab: 'indicators', label: '二库 · 指标中心' },
+                      ]);
                       setActiveTab('operators');
                       setFocusedOperatorTarget({ id: operatorId, nonce: Date.now() });
                     }}
@@ -317,6 +370,10 @@ export function App() {
                     selectedRunId={selectedRunId}
                     activeSourceId={activeSourceId}
                     onDrillDownToMetric={() => {
+                      setDrillTrail((prev) => [
+                        ...prev.filter((item) => item.tab !== 'systems'),
+                        { tab: 'systems', label: '三库 · 评估体系' },
+                      ]);
                       setActiveTab('indicators');
                     }}
                   />

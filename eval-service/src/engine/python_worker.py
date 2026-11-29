@@ -477,12 +477,27 @@ _CSV_CACHE: collections.OrderedDict[
     tuple[str, str, int, tuple[str, ...]],
     pd.DataFrame,
 ] = collections.OrderedDict()
-_CSV_CACHE_MAX_ENTRIES = 24
+_CSV_CACHE_MAX_ENTRIES = 64
 
 _CSV_TABLE_ALIASES: dict[str, tuple[str, ...]] = {
     "unitdamaged": ("damage",),
     "damage": ("unitdamaged",),
 }
+
+_SLICE_COL_LOWER_NAMES: frozenset[str] = frozenset(
+    {"timelineid", "mc_run", "montecarloiteration"}
+)
+_TIMELINE_COL_LOWER_NAMES: frozenset[str] = frozenset({"timelineid"})
+_MC_RUN_COL_LOWER_NAMES: frozenset[str] = frozenset({"mc_run", "montecarloiteration"})
+
+_DOTNET_EPOCH_TICKS = 621355968000000000
+_TIMESPAN_RE = re.compile(
+    r"^\s*([+-]?)(?:(\d+)\.)?(\d{1,3}):([0-5]\d):([0-5]\d)(?:\.(\d+))?\s*$"
+)
+_NUMERIC_STR_RE = re.compile(
+    r"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$"
+)
+_INT_TICKS_RE = re.compile(r"^\s*(\d{15,20})\s*$")
 
 
 def _strip_csv_ext(name: str) -> str:
@@ -503,29 +518,37 @@ def _scan_csv_entries(csv_dir: str) -> list[os.DirEntry[str]]:
     return entries
 
 
-def _resolve_csv_entry(
+def _resolve_csv_entries(
     entries: list[os.DirEntry[str]],
     table_name: str,
-) -> os.DirEntry[str] | None:
+) -> list[os.DirEntry[str]]:
     base_lower = _norm_table_key(table_name)
     if not base_lower:
-        return None
+        return []
     candidates = (base_lower, *_CSV_TABLE_ALIASES.get(base_lower, ()))
 
     for cand in candidates:
         exact_name = f"{cand}.csv"
-        for entry in entries:
-            if entry.name.lower() == exact_name:
-                return entry
+        exact_hits = [entry for entry in entries if entry.name.lower() == exact_name]
+        if exact_hits:
+            return exact_hits
 
     for cand in candidates:
         suffix = f"_{cand}.csv"
         matched = [entry for entry in entries if entry.name.lower().endswith(suffix)]
         if matched:
             matched.sort(key=lambda e: e.name.lower())
-            return matched[-1]
+            return matched
 
-    return None
+    return []
+
+
+def _resolve_csv_entry(
+    entries: list[os.DirEntry[str]],
+    table_name: str,
+) -> os.DirEntry[str] | None:
+    matched = _resolve_csv_entries(entries, table_name)
+    return matched[-1] if matched else None
 
 
 def _resolve_table_columns(
@@ -554,18 +577,68 @@ def _resolve_table_columns(
     return cleaned if cleaned else None
 
 
-def _load_csv_with_cache(
-    csv_dir: str,
-    table_name: str,
+def _find_slice_column(
+    df: pd.DataFrame,
+    preferred: tuple[str, ...],
+    lower_set: frozenset[str],
+) -> str | None:
+    for col in preferred:
+        if col in df.columns:
+            return col
+    for col in df.columns:
+        if str(col).lstrip("\ufeff").strip().lower() in lower_set:
+            return str(col)
+    return None
+
+
+def _slice_df_for_run(
+    df: pd.DataFrame,
+    target_timeline_id: str | None = None,
+    mc_run: int | None = None,
+) -> pd.DataFrame:
+    """
+    内存切片层（不修改 _CSV_CACHE 中的原始整表）：
+    1. 若提供 target_timeline_id 且表含 TimelineID 列，按去空白小写精确匹配切片；
+    2. 否则若提供 mc_run 且表含 MC_Run / MonteCarloIteration 列，按整数轮次切片；
+    3. 静态表（无上述列）原样返回副本。
+    """
+    if df.empty or (target_timeline_id is None and mc_run is None):
+        return df.copy()
+
+    if target_timeline_id is not None:
+        tid_col = _find_slice_column(df, ("TimelineID",), _TIMELINE_COL_LOWER_NAMES)
+        if tid_col is not None:
+            norm_target = target_timeline_id.strip().lower()
+            mask = df[tid_col].notna() & (
+                df[tid_col].astype(str).str.strip().str.lower() == norm_target
+            )
+            return df.loc[mask].reset_index(drop=True).copy()
+
+    if mc_run is not None:
+        mc_col = _find_slice_column(
+            df, ("MC_Run", "MonteCarloIteration"), _MC_RUN_COL_LOWER_NAMES
+        )
+        if mc_col is not None:
+            mc_num = pd.to_numeric(df[mc_col], errors="coerce")
+            mask = mc_num.notna() & (mc_num == int(mc_run))
+            return df.loc[mask].reset_index(drop=True).copy()
+
+    return df.copy()
+
+
+def _load_single_csv_cached(
     filepath: str,
     wanted_cols: list[str] | None = None,
 ) -> pd.DataFrame:
+    """
+    读盘层：按 (abs_filepath, mtime_ns, norm_wanted) 缓存完整（未切片）单文件 CSV DataFrame 至 _CSV_CACHE；
+    若表头存在 TimelineID / MC_Run / MonteCarloIteration，即便 wanted_cols 未声明也自动附加读取以供切片。
+    """
     st = os.stat(filepath)
     mtime_ns = int(st.st_mtime_ns)
     norm_wanted = tuple(sorted(set(wanted_cols))) if wanted_cols else ()
     cache_key = (
-        os.path.normcase(os.path.abspath(csv_dir)),
-        _norm_table_key(table_name),
+        os.path.normcase(os.path.abspath(filepath)),
         mtime_ns,
         norm_wanted,
     )
@@ -573,7 +646,7 @@ def _load_csv_with_cache(
     cached = _CSV_CACHE.get(cache_key)
     if cached is not None:
         _CSV_CACHE.move_to_end(cache_key)
-        return cached.copy()
+        return cached
 
     if st.st_size == 0:
         df = pd.DataFrame()
@@ -582,12 +655,16 @@ def _load_csv_with_cache(
             if norm_wanted:
                 hdr_df = pd.read_csv(filepath, encoding="utf-8-sig", nrows=0)
                 wanted_set = set(norm_wanted)
-                selected_raw = [
-                    col
-                    for col in hdr_df.columns
-                    if str(col).lstrip("\ufeff").strip() in wanted_set
-                ]
-                if not selected_raw:
+                matched_wanted = False
+                selected_raw: list[typing.Any] = []
+                for col in hdr_df.columns:
+                    clean_col = str(col).lstrip("\ufeff").strip()
+                    if clean_col in wanted_set:
+                        matched_wanted = True
+                        selected_raw.append(col)
+                    elif clean_col.lower() in _SLICE_COL_LOWER_NAMES:
+                        selected_raw.append(col)
+                if not matched_wanted or not selected_raw:
                     df = pd.DataFrame()
                 else:
                     df = pd.read_csv(
@@ -607,7 +684,277 @@ def _load_csv_with_cache(
     while len(_CSV_CACHE) > _CSV_CACHE_MAX_ENTRIES:
         _CSV_CACHE.popitem(last=False)
 
-    return df.copy()
+    return df
+
+
+def _load_csv_with_cache(
+    csv_dir: str,
+    table_name: str,
+    filepaths: str | list[str],
+    wanted_cols: list[str] | None = None,
+    target_timeline_id: str | None = None,
+    mc_run: int | None = None,
+) -> pd.DataFrame:
+    """
+    两层 CSV 加载引擎（支持多滚动切分文件合并）：
+    (a) 读盘层：逐文件缓存完整（未切片）DataFrame 至 _CSV_CACHE；
+    (b) 内存切片层：对每个文件独立按 target_timeline_id / mc_run 切片后合并返回，绝不污染缓存。
+    """
+    paths = [filepaths] if isinstance(filepaths, str) else list(filepaths)
+    if not paths:
+        return pd.DataFrame()
+
+    if len(paths) == 1:
+        df = _load_single_csv_cached(paths[0], wanted_cols)
+        return _slice_df_for_run(df, target_timeline_id, mc_run)
+
+    slices: list[pd.DataFrame] = []
+    template_cols: list[str] | None = None
+    for fp in paths:
+        df = _load_single_csv_cached(fp, wanted_cols)
+        if template_cols is None and len(df.columns) > 0:
+            template_cols = list(df.columns)
+        sliced = _slice_df_for_run(df, target_timeline_id, mc_run)
+        if not sliced.empty:
+            slices.append(sliced)
+
+    if not slices:
+        return pd.DataFrame(columns=template_cols) if template_cols else pd.DataFrame()
+    if len(slices) == 1:
+        return slices[0]
+    return pd.concat(slices, ignore_index=True)
+
+
+def _to_naive_timestamp(ts: pd.Timestamp) -> pd.Timestamp:
+    if pd.isna(ts):
+        return pd.NaT
+    if ts.tzinfo is not None:
+        return ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
+def _parse_f1_time_scalar(val: typing.Any, base_ts: pd.Timestamp) -> pd.Timestamp:
+    if val is None or val is pd.NA or val is pd.NaT:
+        return pd.NaT
+    if isinstance(val, (bool, np.bool_)):
+        return pd.NaT
+    if isinstance(val, pd.Timestamp):
+        return _to_naive_timestamp(val)
+    if isinstance(val, (datetime.datetime, datetime.date, np.datetime64)):
+        try:
+            return _to_naive_timestamp(pd.Timestamp(val))
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (pd.Timedelta, datetime.timedelta, np.timedelta64)):
+        try:
+            td = pd.Timedelta(val)
+            return pd.NaT if pd.isna(td) else (base_ts + td)
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (int, np.integer)):
+        iv = int(val)
+        if iv >= 500_000_000_000_000_000:
+            try:
+                return pd.Timestamp((iv - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+        try:
+            return base_ts + pd.to_timedelta(float(iv), unit="s")
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (float, np.floating)):
+        fv = float(val)
+        if not math.isfinite(fv):
+            return pd.NaT
+        if fv >= 5e17:
+            try:
+                return pd.Timestamp((int(round(fv)) - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+        try:
+            return base_ts + pd.to_timedelta(fv, unit="s")
+        except Exception:
+            return pd.NaT
+
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "nat", "none", "null"):
+        return pd.NaT
+
+    m_ts = _TIMESPAN_RE.match(s)
+    if m_ts:
+        sign_s, days_s, hh_s, mm_s, ss_s, frac_s = m_ts.groups()
+        days = int(days_s) if days_s else 0
+        hours = int(hh_s)
+        minutes = int(mm_s)
+        seconds = int(ss_s)
+        nanos = int((frac_s + "000000000")[:9]) if frac_s else 0
+        td = pd.Timedelta(
+            days=days, hours=hours, minutes=minutes, seconds=seconds, nanoseconds=nanos
+        )
+        return base_ts - td if sign_s == "-" else base_ts + td
+
+    m_ticks = _INT_TICKS_RE.match(s)
+    if m_ticks:
+        iv = int(m_ticks.group(1))
+        if iv >= 500_000_000_000_000_000:
+            try:
+                return pd.Timestamp((iv - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+
+    if _NUMERIC_STR_RE.match(s):
+        try:
+            fv = float(s)
+            if not math.isfinite(fv):
+                return pd.NaT
+            if fv >= 5e17:
+                return pd.Timestamp((int(round(fv)) - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            return base_ts + pd.to_timedelta(fv, unit="s")
+        except Exception:
+            return pd.NaT
+
+    try:
+        parsed = pd.to_datetime(s, errors="coerce")
+        if pd.isna(parsed):
+            return pd.NaT
+        return _to_naive_timestamp(pd.Timestamp(parsed))
+    except Exception:
+        return pd.NaT
+
+
+def parse_f1_time(
+    series: typing.Any,
+    base_epoch: str = "2000-01-01",
+) -> typing.Any:
+    """
+    统一 F1/CMO 时间解析函数（安全支持标量、Series、Index 与序列输入）：
+    1. 标准绝对时间（MM/dd/yyyy HH:mm:ss.fff、ISO-8601 等）；
+    2. C# TimeSpan（hh:mm:ss[.fff] 与跨天 d.hh:mm:ss[.fff] -> base_epoch + timedelta）；
+    3. 纯数值秒数或 .NET DateTime.Ticks（100ns since 0001-01-01）。
+    返回 tz-naive 的 pd.Timestamp / datetime64[ns] Series / DatetimeIndex，完全兼容 .resample("5s") 与时间相减。
+    """
+    try:
+        base_ts = _to_naive_timestamp(pd.Timestamp(base_epoch))
+        if pd.isna(base_ts):
+            base_ts = pd.Timestamp("2000-01-01")
+    except Exception:
+        base_ts = pd.Timestamp("2000-01-01")
+
+    if series is None:
+        return pd.NaT
+
+    is_series = isinstance(series, pd.Series)
+    is_index = isinstance(series, pd.Index)
+    is_seq = isinstance(series, (list, tuple, np.ndarray))
+
+    if not (is_series or is_index or is_seq):
+        return _parse_f1_time_scalar(series, base_ts)
+
+    s = series if is_series else pd.Series(series)
+    idx_name = getattr(series, "name", None)
+
+    def _wrap_out(dt_ser: pd.Series) -> typing.Any:
+        if is_series:
+            return dt_ser
+        return pd.DatetimeIndex(dt_ser, name=idx_name)
+
+    if len(s) == 0:
+        return _wrap_out(pd.Series(dtype="datetime64[ns]", index=s.index, name=s.name))
+
+    if pd.api.types.is_datetime64_any_dtype(s.dtype):
+        if getattr(s.dtype, "tz", None) is not None:
+            res = s.dt.tz_convert("UTC").dt.tz_localize(None).astype("datetime64[ns]")
+        else:
+            res = s.astype("datetime64[ns]")
+        return _wrap_out(res)
+
+    if pd.api.types.is_timedelta64_dtype(s.dtype):
+        res = (base_ts + s).astype("datetime64[ns]")
+        return _wrap_out(res)
+
+    if pd.api.types.is_bool_dtype(s.dtype):
+        return _wrap_out(
+            pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+        )
+
+    if pd.api.types.is_numeric_dtype(s.dtype):
+        non_null = s.dropna()
+        if non_null.empty:
+            return _wrap_out(
+                pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+            )
+        if pd.api.types.is_integer_dtype(s.dtype) and bool((non_null >= 500_000_000_000_000_000).all()):
+            try:
+                ns_vals = (s.astype("Int64") - _DOTNET_EPOCH_TICKS) * 100
+                res = pd.to_datetime(ns_vals, unit="ns", errors="coerce").astype("datetime64[ns]")
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+            except Exception:
+                pass
+        elif bool((non_null < 5e17).all()):
+            try:
+                res = (base_ts + pd.to_timedelta(pd.to_numeric(s, errors="coerce"), unit="s")).astype(
+                    "datetime64[ns]"
+                )
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+            except Exception:
+                pass
+
+    # 检查是否全部非空元素均为字符串，以便走向量化快路径
+    non_null_vals = s.dropna()
+    if non_null_vals.empty:
+        return _wrap_out(
+            pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+        )
+
+    if all(isinstance(v, str) for v in non_null_vals.iloc[:64].tolist()):
+        try:
+            str_s = s.astype("string").str.strip()
+            valid_str = str_s.notna() & (str_s != "") & (~str_s.str.lower().isin(["nan", "nat", "none", "null"]))
+            if not bool(valid_str.any()):
+                return _wrap_out(
+                    pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+                )
+
+            ts_mask = str_s.str.match(_TIMESPAN_RE, na=False)
+            if bool((ts_mask | (~valid_str)).all()) and not bool(str_s.str.startswith("-", na=False).any()):
+                norm_ts = str_s.str.replace(
+                    r"^\+?(\d+)\.(\d{1,3}:[0-5]\d:[0-5]\d(?:\.\d+)?)$",
+                    r"\1 days \2",
+                    regex=True,
+                )
+                td = pd.to_timedelta(norm_ts.where(valid_str, pd.NA), errors="coerce")
+                res = (base_ts + td).astype("datetime64[ns]")
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+
+            num_mask = str_s.str.match(_NUMERIC_STR_RE, na=False)
+            if not bool((ts_mask & valid_str).any()) and not bool((num_mask & valid_str).any()):
+                parsed = pd.to_datetime(str_s.where(valid_str, pd.NA), errors="coerce")
+                if bool((parsed.isna() & valid_str).any()):
+                    try:
+                        parsed = pd.to_datetime(
+                            str_s.where(valid_str, pd.NA), format="mixed", errors="coerce"
+                        )
+                    except TypeError:
+                        pass
+                if getattr(parsed.dtype, "tz", None) is not None:
+                    parsed = parsed.dt.tz_convert("UTC").dt.tz_localize(None)
+                if not bool((parsed.isna() & valid_str).any()):
+                    res = parsed.astype("datetime64[ns]")
+                    res.index = s.index
+                    res.name = s.name
+                    return _wrap_out(res)
+        except Exception:
+            pass
+
+    parsed_list = [_parse_f1_time_scalar(v, base_ts) for v in s.tolist()]
+    res = pd.Series(parsed_list, index=s.index, name=s.name, dtype="datetime64[ns]")
+    return _wrap_out(res)
 
 
 def in_polygon(x: typing.Any, y: typing.Any, poly: typing.Any) -> bool:
@@ -779,7 +1126,29 @@ def _execute_request(req: dict[str, typing.Any]) -> dict[str, typing.Any]:
             "latencyMs": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
+    raw_tid = (
+        req.get("target_timeline_id")
+        if req.get("target_timeline_id") is not None
+        else req.get("targetTimelineId")
+    )
+    target_timeline_id = (
+        str(raw_tid).strip() if isinstance(raw_tid, str) and raw_tid.strip() else None
+    )
+
+    raw_mc_run = req.get("mc_run") if req.get("mc_run") is not None else req.get("mcRun")
+    mc_run: int | None = None
+    if raw_mc_run is not None and not isinstance(raw_mc_run, bool):
+        try:
+            mc_run = int(raw_mc_run)
+        except (TypeError, ValueError):
+            mc_run = None
+
     override_df_dict = _build_input_df_dict(req.get("input_df_dict"))
+    if target_timeline_id is not None or mc_run is not None:
+        override_df_dict = {
+            k: _slice_df_for_run(v, target_timeline_id, mc_run)
+            for k, v in override_df_dict.items()
+        }
     override_lower_keys = {_norm_table_key(k) for k in override_df_dict.keys()}
 
     raw_csv_dir = req.get("csv_dir") if req.get("csv_dir") is not None else req.get("csvDir")
@@ -821,17 +1190,17 @@ def _execute_request(req: dict[str, typing.Any]) -> dict[str, typing.Any]:
 
         csv_entries = _scan_csv_entries(csv_dir_str)
         missing_tables: list[str] = []
-        resolved_entries: dict[str, os.DirEntry[str]] = {}
+        resolved_entries: dict[str, list[os.DirEntry[str]]] = {}
 
         for tbl in required_tables:
             norm_key = _norm_table_key(tbl)
             if norm_key in override_lower_keys:
                 continue
-            entry = _resolve_csv_entry(csv_entries, tbl)
-            if entry is None:
+            matched_list = _resolve_csv_entries(csv_entries, tbl)
+            if not matched_list:
                 missing_tables.append(_strip_csv_ext(tbl))
             else:
-                resolved_entries[norm_key] = entry
+                resolved_entries[norm_key] = matched_list
 
         if missing_tables:
             return {
@@ -852,12 +1221,19 @@ def _execute_request(req: dict[str, typing.Any]) -> dict[str, typing.Any]:
             base_name = _strip_csv_ext(tbl)
             if base_name in input_df_dict:
                 continue
-            entry = resolved_entries.get(norm_key) or _resolve_csv_entry(csv_entries, tbl)
-            if entry is None:
+            matched_list = resolved_entries.get(norm_key) or _resolve_csv_entries(csv_entries, tbl)
+            if not matched_list:
                 probed_csv_misses.add(norm_key)
                 continue
             wanted_cols = _resolve_table_columns(table_columns, tbl)
-            df_loaded = _load_csv_with_cache(csv_dir_str, base_name, entry.path, wanted_cols)
+            df_loaded = _load_csv_with_cache(
+                csv_dir_str,
+                base_name,
+                [e.path for e in matched_list],
+                wanted_cols,
+                target_timeline_id=target_timeline_id,
+                mc_run=mc_run,
+            )
             input_df_dict[base_name] = df_loaded
             input_df_dict[base_name + ".csv"] = df_loaded.copy()
 
@@ -887,13 +1263,20 @@ def _execute_request(req: dict[str, typing.Any]) -> dict[str, typing.Any]:
             return input_df_dict[ci_key].copy()
 
         if csv_dir_str is not None and norm_key and norm_key not in probed_csv_misses:
-            entry = _resolve_csv_entry(csv_entries, key)
-            if entry is None:
+            matched_list = _resolve_csv_entries(csv_entries, key)
+            if not matched_list:
                 probed_csv_misses.add(norm_key)
             else:
                 base_name = _strip_csv_ext(key)
                 wanted_cols = _resolve_table_columns(table_columns, key)
-                df_loaded = _load_csv_with_cache(csv_dir_str, base_name, entry.path, wanted_cols)
+                df_loaded = _load_csv_with_cache(
+                    csv_dir_str,
+                    base_name,
+                    [e.path for e in matched_list],
+                    wanted_cols,
+                    target_timeline_id=target_timeline_id,
+                    mc_run=mc_run,
+                )
                 input_df_dict[base_name] = df_loaded
                 input_df_dict[base_name + ".csv"] = df_loaded.copy()
                 input_df_lower_index[norm_key] = base_name
@@ -934,6 +1317,7 @@ def _execute_request(req: dict[str, typing.Any]) -> dict[str, typing.Any]:
         "T": _helper_t,
         "C": _helper_c,
         "in_polygon": in_polygon,
+        "parse_f1_time": parse_f1_time,
     }
 
     old_stdout = sys.stdout

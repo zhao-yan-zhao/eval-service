@@ -438,5 +438,138 @@
       "strategy": "maximin",
       "missingPolicy": "skip_renormalize"
     }
+  },
+  {
+    "effectId": "eff_roe_corridor_compliance",
+    "name": "任务航路走廊空间遵从效果",
+    "description": "评估参战航空器在指派任务航路走廊多边形内的空间遵从率与安全边界保持效用",
+    "isBuiltin": true,
+    "domainTag": "c2",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "roe.corridor_spatial_compliance",
+      "reduce": "mean",
+      "paramOverrides": {
+        "minSafeMarginKm": 15,
+        "minComplianceRate": 0.85
+      },
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.6,
+        "optimal": 0.98
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
+  },
+  {
+    "effectId": "eff_roe_wra_compliance",
+    "name": "WRA 交战规则合规效果",
+    "description": "评估各发射平台与武器在射距包线与齐射数量限制下的 WRA 交战准则合规效用",
+    "isBuiltin": true,
+    "domainTag": "c2",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "roe.wra_engagement_compliance",
+      "reduce": "mean",
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.5,
+        "optimal": 0.98
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
+  },
+  {
+    "effectId": "eff_roe_emcon_discipline",
+    "name": "EMCON 电磁静默纪律效果",
+    "description": "评估作战平台对有源雷达辐射时长与电磁静默纪律的严格遵从水平",
+    "isBuiltin": true,
+    "domainTag": "survivability",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "roe.emcon_emission_discipline",
+      "reduce": "mean",
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.5,
+        "optimal": 0.98
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
+  },
+  {
+    "effectId": "eff_roe_pid_before_fire",
+    "name": "PID 先识别后开火合规效果",
+    "description": "评估武器发射前完成目标明确识别（Positive Identification）的规则遵从效用",
+    "isBuiltin": true,
+    "domainTag": "c2",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "roe.pid_before_fire_rate",
+      "reduce": "mean",
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.6,
+        "optimal": 1.0
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
+  },
+  {
+    "effectId": "eff_cost_fuel_reserve",
+    "name": "平台最低剩油安全保障效果",
+    "description": "评估航空作战平台全流程最低剩油比与返航余油（Bingo Fuel）安全保障效用",
+    "isBuiltin": true,
+    "domainTag": "cost",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "cost.fuel_reserve_min_ratio",
+      "reduce": "min",
+      "paramOverrides": {
+        "bingoFuelRatio": 0.2
+      },
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.1,
+        "optimal": 0.35
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
+  },
+  {
+    "effectId": "eff_cost_monetary_exchange",
+    "name": "作战经济价值交换比效果",
+    "description": "评估计入平台损失与弹药消耗总成本后的敌我经济价值交换优势",
+    "isBuiltin": true,
+    "domainTag": "cost",
+    "role": "effect",
+    "metricBinding": {
+      "metricId": "cost.monetary_exchange_ratio",
+      "reduce": "mean",
+      "scoringRule": {
+        "type": "larger_is_better",
+        "worst": 0.5,
+        "optimal": 3.0
+      }
+    },
+    "aggregation": {
+      "strategy": "weighted_sum",
+      "missingPolicy": "skip_renormalize"
+    }
   }
 ]

@@ -620,6 +620,159 @@ export const BUILTIN_SYSTEM_DAGS: StoredEvaluationSystemDag[] = [
       },
     ],
   },
+  {
+    systemId: 'sys_v4_corridor_compliance',
+    name: '任务航路走廊与 ROE 合规专项评估体系',
+    version: '4.0.0',
+    description:
+      '聚焦任务航路走廊空间遵从、WRA 交战准则、EMCON 电磁静默纪律与 PID 先识别后开火合规的轻量专项评估体系，挂载友军误伤一票否决硬门控与航路走廊软告警门控。',
+    builtin: true,
+    metricGraphId: 'mg_v4_corridor_compliance',
+    terminalEffectNodeId: 'ef_roe_compliance_overall',
+    globalParams: {
+      targetSide: '红方',
+      enemySide: '蓝方',
+    },
+    nodes: [
+      // ── L0: 二库客观指标代理节点 (metric_proxy) ──
+      {
+        id: 'px_corridor',
+        kind: 'metric_proxy',
+        label: '航路走廊空间遵从率',
+        refId: 'roe.corridor_spatial_compliance',
+        position: { x: 60, y: 60 },
+      },
+      {
+        id: 'px_wra',
+        kind: 'metric_proxy',
+        label: 'WRA 交战规则合规率',
+        refId: 'roe.wra_engagement_compliance',
+        position: { x: 60, y: 196 },
+      },
+      {
+        id: 'px_emcon',
+        kind: 'metric_proxy',
+        label: '电磁静默纪律遵从率',
+        refId: 'roe.emcon_emission_discipline',
+        position: { x: 60, y: 332 },
+      },
+      {
+        id: 'px_pid',
+        kind: 'metric_proxy',
+        label: 'PID 先识别后开火合规率',
+        refId: 'roe.pid_before_fire_rate',
+        position: { x: 60, y: 468 },
+      },
+      {
+        id: 'px_fratricide',
+        kind: 'metric_proxy',
+        label: '友军误伤事件计数 (红线输入)',
+        refId: 'roe.fratricide_count',
+        position: { x: 60, y: 604 },
+      },
+
+      // ── L1: 叶子效果节点（引用 EffectStore 内置效果预设） ──
+      {
+        id: 'ef_corridor',
+        kind: 'effect',
+        label: '任务航路走廊空间遵从效果',
+        refId: 'eff_roe_corridor_compliance',
+        position: { x: 420, y: 60 },
+      },
+      {
+        id: 'ef_wra',
+        kind: 'effect',
+        label: 'WRA 交战规则合规效果',
+        refId: 'eff_roe_wra_compliance',
+        position: { x: 420, y: 196 },
+      },
+      {
+        id: 'ef_emcon',
+        kind: 'effect',
+        label: 'EMCON 电磁静默纪律效果',
+        refId: 'eff_roe_emcon_discipline',
+        position: { x: 420, y: 332 },
+      },
+      {
+        id: 'ef_pid',
+        kind: 'effect',
+        label: 'PID 先识别后开火合规效果',
+        refId: 'eff_roe_pid_before_fire',
+        position: { x: 420, y: 468 },
+      },
+
+      // ── 双轨安全红线 GATE 节点（Hard + Soft） ──
+      {
+        id: 'gt_fratricide_hard',
+        kind: 'gate',
+        label: '误伤零容忍硬门控',
+        refId: 'gate_fratricide_zero',
+        position: { x: 420, y: 604 },
+      },
+      {
+        id: 'gt_corridor_soft',
+        kind: 'gate',
+        label: '航路走廊遵从软告警门控',
+        refId: 'gate_roe_corridor',
+        position: { x: 420, y: 740 },
+      },
+
+      // ── L2: 终态综合合规效果节点（入边权重 Σ = 0.35 + 0.25 + 0.20 + 0.20 = 1.0000） ──
+      {
+        id: 'ef_roe_compliance_overall',
+        kind: 'effect',
+        label: '空域走廊与 ROE 综合合规效能',
+        position: { x: 800, y: 264 },
+        inlineEffect: {
+          effectId: 'eff_roe_compliance_overall_inline',
+          name: '空域走廊与 ROE 综合合规效能',
+          description:
+            '加权综合航路走廊空间遵从(0.35)、WRA 交战准则合规(0.25)、EMCON 电磁静默纪律(0.20)与 PID 先识别后开火合规(0.20)',
+          domainTag: 'c2',
+          role: 'effect',
+          aggregation: {
+            strategy: 'weighted_sum',
+            missingPolicy: 'skip_renormalize',
+          },
+        },
+      },
+    ],
+    edges: [
+      // L0 metric_proxy -> L1 effect / gate
+      { id: 'se_cc_px_corridor', sourceNodeId: 'px_corridor', targetNodeId: 'ef_corridor' },
+      { id: 'se_cc_px_corridor_gate', sourceNodeId: 'px_corridor', targetNodeId: 'gt_corridor_soft' },
+      { id: 'se_cc_px_wra', sourceNodeId: 'px_wra', targetNodeId: 'ef_wra' },
+      { id: 'se_cc_px_emcon', sourceNodeId: 'px_emcon', targetNodeId: 'ef_emcon' },
+      { id: 'se_cc_px_pid', sourceNodeId: 'px_pid', targetNodeId: 'ef_pid' },
+      { id: 'se_cc_px_fratricide', sourceNodeId: 'px_fratricide', targetNodeId: 'gt_fratricide_hard' },
+
+      // L1 effect -> L2 terminal effect (0.35 + 0.25 + 0.20 + 0.20 = 1.0000)
+      {
+        id: 'se_cc_term_corridor',
+        sourceNodeId: 'ef_corridor',
+        targetNodeId: 'ef_roe_compliance_overall',
+        weight: 0.35,
+      },
+      {
+        id: 'se_cc_term_wra',
+        sourceNodeId: 'ef_wra',
+        targetNodeId: 'ef_roe_compliance_overall',
+        weight: 0.25,
+      },
+      {
+        id: 'se_cc_term_emcon',
+        sourceNodeId: 'ef_emcon',
+        targetNodeId: 'ef_roe_compliance_overall',
+        weight: 0.2,
+      },
+      {
+        id: 'se_cc_term_pid',
+        sourceNodeId: 'ef_pid',
+        targetNodeId: 'ef_roe_compliance_overall',
+        weight: 0.2,
+      },
+    ],
+  },
 ];
 
 // ──────────────────── SystemDagStore ────────────────────
@@ -668,30 +821,9 @@ export class SystemDagStore {
           this.sqliteStore.upsertV4SystemDag({ ...structuredClone(item), builtin: true }, true);
         }
       }
-      if (this.filePath && fs.existsSync(this.filePath)) {
-        try {
-          const raw = fs.readFileSync(this.filePath, 'utf-8');
-          const parsed = JSON.parse(raw) as StoredEvaluationSystemDag[];
-          if (Array.isArray(parsed)) {
-            for (const item of parsed) {
-              if (item && item.systemId) {
-                this.sqliteStore.upsertV4SystemDag({ ...item, builtin: false }, false);
-              }
-            }
-          }
-        } catch {
-          // 忽略格式异常的旧 JSON 文件
-        }
-      }
     }
-
-    this.builtins = this.sqliteStore.listV4SystemDags({ builtinOnly: true });
+    this.builtins = [];
     this.custom.clear();
-    for (const item of this.sqliteStore.listV4SystemDags({ customOnly: true })) {
-      if (item?.systemId) {
-        this.custom.set(item.systemId, { ...item, builtin: false });
-      }
-    }
   }
 
   private load(): void {
@@ -731,6 +863,9 @@ export class SystemDagStore {
   }
 
   listAll(): StoredEvaluationSystemDag[] {
+    if (this.sqliteStore) {
+      return this.sqliteStore.listV4SystemDags().map((d) => structuredClone(d));
+    }
     const byId = new Map<string, StoredEvaluationSystemDag>();
     for (const b of this.builtins) byId.set(b.systemId, structuredClone(b));
     for (const c of this.custom.values()) byId.set(c.systemId, structuredClone(c));
@@ -738,6 +873,10 @@ export class SystemDagStore {
   }
 
   get(systemId: string): StoredEvaluationSystemDag | undefined {
+    if (this.sqliteStore) {
+      const found = this.sqliteStore.getV4SystemDag(systemId);
+      return found ? structuredClone(found) : undefined;
+    }
     const found =
       this.custom.get(systemId) ?? this.builtins.find((b) => b.systemId === systemId);
     return found ? structuredClone(found) : undefined;
@@ -761,7 +900,9 @@ export class SystemDagStore {
     }
 
     const now = new Date().toISOString();
-    const existing = this.custom.get(candidate.systemId);
+    const existing = this.sqliteStore
+      ? this.sqliteStore.getV4SystemDag(candidate.systemId)
+      : this.custom.get(candidate.systemId);
     const prevIncoming = candidate as StoredEvaluationSystemDag;
     const clean: StoredEvaluationSystemDag = {
       ...structuredClone(candidate),
@@ -770,16 +911,24 @@ export class SystemDagStore {
       updatedAt: now,
     };
 
-    this.custom.set(clean.systemId, clean);
     if (this.sqliteStore) {
       this.sqliteStore.upsertV4SystemDag(clean, false);
-    } else {
-      this.persist();
+      return structuredClone(clean);
     }
+    this.custom.set(clean.systemId, clean);
+    this.persist();
     return structuredClone(clean);
   }
 
   delete(systemId: string): boolean {
+    if (this.sqliteStore) {
+      const existing = this.sqliteStore.getV4SystemDag(systemId);
+      if (!existing) return false;
+      if (existing.builtin === true) {
+        throw new Error(`不允许删除内置预置评估体系 DAG: ${systemId}`);
+      }
+      return this.sqliteStore.deleteV4SystemDag(systemId);
+    }
     const isBuiltinOnly =
       this.builtins.some((b) => b.systemId === systemId) && !this.custom.has(systemId);
     if (isBuiltinOnly) {
@@ -787,11 +936,7 @@ export class SystemDagStore {
     }
     const deleted = this.custom.delete(systemId);
     if (deleted) {
-      if (this.sqliteStore) {
-        this.sqliteStore.deleteV4SystemDag(systemId);
-      } else {
-        this.persist();
-      }
+      this.persist();
     }
     return deleted;
   }

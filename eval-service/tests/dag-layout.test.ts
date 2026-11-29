@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import type { DagCanvasEdge, DagCanvasNode } from '../src/ui/components/dag-canvas/types.ts';
 import {
   DEFAULT_DAG_NODE_HEIGHT,
+  computeIncomingWeightSummary,
+  computeLineageNodeIds,
+  normalizeIncomingEdgeWeights,
 } from '../src/ui/components/dag-canvas/types.ts';
 import {
   DAG_GAP_Y,
@@ -130,4 +133,41 @@ test('dag-layout: sys_v4_metrics_guide_full aligns 1:1 input proxy edges horizon
       `Expected ${srcId} (y=${srcNode.position.y}) and ${tgtId} (y=${tgtNode.position.y}) to be horizontally aligned`,
     );
   }
+});
+
+test('dag-canvas: computeLineageNodeIds collects full upstream and downstream chain while excluding unrelated branches', () => {
+  const edges: DagCanvasEdge[] = [
+    { id: 'e1', sourceNodeId: 'src_a', targetNodeId: 'mid_a' },
+    { id: 'e2', sourceNodeId: 'mid_a', targetNodeId: 'out_a' },
+    { id: 'e3', sourceNodeId: 'src_b', targetNodeId: 'out_b' },
+  ];
+
+  const lineage = computeLineageNodeIds('mid_a', edges);
+  assert.deepEqual(Array.from(lineage).sort(), ['mid_a', 'out_a', 'src_a']);
+  assert.equal(lineage.has('src_b'), false);
+  assert.equal(lineage.has('out_b'), false);
+});
+
+test('dag-canvas: normalizeIncomingEdgeWeights balances proportional and all-zero incoming edges to 1.0', () => {
+  const proportionalEdges: DagCanvasEdge[] = [
+    { id: 'e1', sourceNodeId: 'a', targetNodeId: 'root', weight: 2 },
+    { id: 'e2', sourceNodeId: 'b', targetNodeId: 'root', weight: 3 },
+    { id: 'e3', sourceNodeId: 'x', targetNodeId: 'other', weight: 0.4 },
+  ];
+  const balanced1 = normalizeIncomingEdgeWeights('root', proportionalEdges);
+  const sum1 = computeIncomingWeightSummary('root', balanced1);
+  assert.equal(sum1.isBalanced, true);
+  assert.equal(balanced1.find((e) => e.id === 'e1')?.weight, 0.4);
+  assert.equal(balanced1.find((e) => e.id === 'e2')?.weight, 0.6);
+  assert.equal(balanced1.find((e) => e.id === 'e3')?.weight, 0.4);
+
+  const zeroEdges: DagCanvasEdge[] = [
+    { id: 'z1', sourceNodeId: 'a', targetNodeId: 'root', weight: 0 },
+    { id: 'z2', sourceNodeId: 'b', targetNodeId: 'root', weight: 0 },
+    { id: 'z3', sourceNodeId: 'c', targetNodeId: 'root', weight: 0 },
+  ];
+  const balanced2 = normalizeIncomingEdgeWeights('root', zeroEdges);
+  const sum2 = computeIncomingWeightSummary('root', balanced2);
+  assert.equal(sum2.isBalanced, true);
+  assert.ok(Math.abs(sum2.sum - 1.0) <= 1e-4);
 });

@@ -230,8 +230,8 @@ test('Stage 13.2 - V4 算子流水线持久化与单一真相源自动同步至 
   }
 });
 
-test('Stage 13.3 - 42 个 V4 内置算子元数据、实证底表契约与专属流水线蓝图全量审计', () => {
-  assert.equal(ALL_V4_OPERATOR_SCRIPTS.length, 42, '必须严格包含 42 个唯一 V4 内置标准算子');
+test('Stage 13.3 - 47 个 V4 内置算子元数据、实证底表契约与专属流水线蓝图全量审计', () => {
+  assert.equal(ALL_V4_OPERATOR_SCRIPTS.length, 47, '必须严格包含 47 个唯一 V4 内置标准算子');
 
   for (const op of ALL_V4_OPERATOR_SCRIPTS) {
     assert.ok(op.id && op.id.length > 3, `算子 ID 非法: ${op.id}`);

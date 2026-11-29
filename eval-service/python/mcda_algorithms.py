@@ -16,10 +16,12 @@
 """
 
 import ast
+import datetime
 import io
 import json
 import math
 import os
+import re
 import sys
 import time
 import numpy as np
@@ -688,6 +690,279 @@ def audit_script_security(script_code: str) -> tuple[bool, str]:
     return True, ""
 
 
+_DOTNET_EPOCH_TICKS = 621355968000000000
+_TIMESPAN_RE = re.compile(
+    r"^\s*([+-]?)(?:(\d+)\.)?(\d{1,3}):([0-5]\d):([0-5]\d)(?:\.(\d+))?\s*$"
+)
+_NUMERIC_STR_RE = re.compile(
+    r"^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$"
+)
+_INT_TICKS_RE = re.compile(r"^\s*(\d{15,20})\s*$")
+
+
+def _in_polygon(x, y, poly) -> bool:
+    """纯 Python 射线法点在多边形内判定（与 python_worker.py 口径一致，边界不计入）"""
+    if poly is None:
+        return False
+    try:
+        n = len(poly)
+    except TypeError:
+        return False
+    if n < 3:
+        return False
+    try:
+        px = float(x)
+        py = float(y)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(px) and math.isfinite(py)):
+        return False
+
+    pts = []
+    for p in poly:
+        try:
+            if isinstance(p, dict):
+                lon = p.get("lon", p.get("x"))
+                lat = p.get("lat", p.get("y"))
+                pts.append((float(lon), float(lat)))
+            else:
+                pts.append((float(p[0]), float(p[1])))
+        except (TypeError, ValueError, KeyError, IndexError):
+            return False
+
+    inside = False
+    pt_count = len(pts)
+    for i in range(pt_count):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % pt_count]
+        if (y1 > py) != (y2 > py):
+            xin = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < xin:
+                inside = not inside
+    return inside
+
+
+def _to_naive_timestamp(ts: pd.Timestamp) -> pd.Timestamp:
+    if pd.isna(ts):
+        return pd.NaT
+    if ts.tzinfo is not None:
+        return ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
+def _parse_f1_time_scalar(val, base_ts: pd.Timestamp) -> pd.Timestamp:
+    if val is None or val is pd.NA or val is pd.NaT:
+        return pd.NaT
+    if isinstance(val, (bool, np.bool_)):
+        return pd.NaT
+    if isinstance(val, pd.Timestamp):
+        return _to_naive_timestamp(val)
+    if isinstance(val, (datetime.datetime, datetime.date, np.datetime64)):
+        try:
+            return _to_naive_timestamp(pd.Timestamp(val))
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (pd.Timedelta, datetime.timedelta, np.timedelta64)):
+        try:
+            td = pd.Timedelta(val)
+            return pd.NaT if pd.isna(td) else (base_ts + td)
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (int, np.integer)):
+        iv = int(val)
+        if iv >= 500_000_000_000_000_000:
+            try:
+                return pd.Timestamp((iv - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+        try:
+            return base_ts + pd.to_timedelta(float(iv), unit="s")
+        except Exception:
+            return pd.NaT
+    if isinstance(val, (float, np.floating)):
+        fv = float(val)
+        if not math.isfinite(fv):
+            return pd.NaT
+        if fv >= 5e17:
+            try:
+                return pd.Timestamp((int(round(fv)) - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+        try:
+            return base_ts + pd.to_timedelta(fv, unit="s")
+        except Exception:
+            return pd.NaT
+
+    s = str(val).strip()
+    if not s or s.lower() in ("nan", "nat", "none", "null"):
+        return pd.NaT
+
+    m_ts = _TIMESPAN_RE.match(s)
+    if m_ts:
+        sign_s, days_s, hh_s, mm_s, ss_s, frac_s = m_ts.groups()
+        days = int(days_s) if days_s else 0
+        hours = int(hh_s)
+        minutes = int(mm_s)
+        seconds = int(ss_s)
+        nanos = int((frac_s + "000000000")[:9]) if frac_s else 0
+        td = pd.Timedelta(
+            days=days, hours=hours, minutes=minutes, seconds=seconds, nanoseconds=nanos
+        )
+        return base_ts - td if sign_s == "-" else base_ts + td
+
+    m_ticks = _INT_TICKS_RE.match(s)
+    if m_ticks:
+        iv = int(m_ticks.group(1))
+        if iv >= 500_000_000_000_000_000:
+            try:
+                return pd.Timestamp((iv - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            except Exception:
+                return pd.NaT
+
+    if _NUMERIC_STR_RE.match(s):
+        try:
+            fv = float(s)
+            if not math.isfinite(fv):
+                return pd.NaT
+            if fv >= 5e17:
+                return pd.Timestamp((int(round(fv)) - _DOTNET_EPOCH_TICKS) * 100, unit="ns")
+            return base_ts + pd.to_timedelta(fv, unit="s")
+        except Exception:
+            return pd.NaT
+
+    try:
+        parsed = pd.to_datetime(s, errors="coerce")
+        if pd.isna(parsed):
+            return pd.NaT
+        return _to_naive_timestamp(pd.Timestamp(parsed))
+    except Exception:
+        return pd.NaT
+
+
+def _parse_f1_time(series, base_epoch: str = "2000-01-01"):
+    """统一 F1/CMO 时间解析函数（与 python_worker.py parse_f1_time 语义一致）"""
+    try:
+        base_ts = _to_naive_timestamp(pd.Timestamp(base_epoch))
+        if pd.isna(base_ts):
+            base_ts = pd.Timestamp("2000-01-01")
+    except Exception:
+        base_ts = pd.Timestamp("2000-01-01")
+
+    if series is None:
+        return pd.NaT
+
+    is_series = isinstance(series, pd.Series)
+    is_index = isinstance(series, pd.Index)
+    is_seq = isinstance(series, (list, tuple, np.ndarray))
+
+    if not (is_series or is_index or is_seq):
+        return _parse_f1_time_scalar(series, base_ts)
+
+    s = series if is_series else pd.Series(series)
+    idx_name = getattr(series, "name", None)
+
+    def _wrap_out(dt_ser: pd.Series):
+        if is_series:
+            return dt_ser
+        return pd.DatetimeIndex(dt_ser, name=idx_name)
+
+    if len(s) == 0:
+        return _wrap_out(pd.Series(dtype="datetime64[ns]", index=s.index, name=s.name))
+
+    if pd.api.types.is_datetime64_any_dtype(s.dtype):
+        if getattr(s.dtype, "tz", None) is not None:
+            res = s.dt.tz_convert("UTC").dt.tz_localize(None).astype("datetime64[ns]")
+        else:
+            res = s.astype("datetime64[ns]")
+        return _wrap_out(res)
+
+    if pd.api.types.is_timedelta64_dtype(s.dtype):
+        return _wrap_out((base_ts + s).astype("datetime64[ns]"))
+
+    if pd.api.types.is_bool_dtype(s.dtype):
+        return _wrap_out(
+            pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+        )
+
+    if pd.api.types.is_numeric_dtype(s.dtype):
+        non_null = s.dropna()
+        if non_null.empty:
+            return _wrap_out(
+                pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+            )
+        if pd.api.types.is_integer_dtype(s.dtype) and bool((non_null >= 500_000_000_000_000_000).all()):
+            try:
+                ns_vals = (s.astype("Int64") - _DOTNET_EPOCH_TICKS) * 100
+                res = pd.to_datetime(ns_vals, unit="ns", errors="coerce").astype("datetime64[ns]")
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+            except Exception:
+                pass
+        elif bool((non_null < 5e17).all()):
+            try:
+                res = (base_ts + pd.to_timedelta(pd.to_numeric(s, errors="coerce"), unit="s")).astype(
+                    "datetime64[ns]"
+                )
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+            except Exception:
+                pass
+
+    non_null_vals = s.dropna()
+    if non_null_vals.empty:
+        return _wrap_out(
+            pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+        )
+
+    if all(isinstance(v, str) for v in non_null_vals.iloc[:64].tolist()):
+        try:
+            str_s = s.astype("string").str.strip()
+            valid_str = str_s.notna() & (str_s != "") & (~str_s.str.lower().isin(["nan", "nat", "none", "null"]))
+            if not bool(valid_str.any()):
+                return _wrap_out(
+                    pd.Series(pd.NaT, index=s.index, name=s.name, dtype="datetime64[ns]")
+                )
+
+            ts_mask = str_s.str.match(_TIMESPAN_RE, na=False)
+            if bool((ts_mask | (~valid_str)).all()) and not bool(str_s.str.startswith("-", na=False).any()):
+                norm_ts = str_s.str.replace(
+                    r"^\+?(\d+)\.(\d{1,3}:[0-5]\d:[0-5]\d(?:\.\d+)?)$",
+                    r"\1 days \2",
+                    regex=True,
+                )
+                td = pd.to_timedelta(norm_ts.where(valid_str, pd.NA), errors="coerce")
+                res = (base_ts + td).astype("datetime64[ns]")
+                res.index = s.index
+                res.name = s.name
+                return _wrap_out(res)
+
+            num_mask = str_s.str.match(_NUMERIC_STR_RE, na=False)
+            if not bool((ts_mask & valid_str).any()) and not bool((num_mask & valid_str).any()):
+                parsed = pd.to_datetime(str_s.where(valid_str, pd.NA), errors="coerce")
+                if bool((parsed.isna() & valid_str).any()):
+                    try:
+                        parsed = pd.to_datetime(
+                            str_s.where(valid_str, pd.NA), format="mixed", errors="coerce"
+                        )
+                    except TypeError:
+                        pass
+                if getattr(parsed.dtype, "tz", None) is not None:
+                    parsed = parsed.dt.tz_convert("UTC").dt.tz_localize(None)
+                if not bool((parsed.isna() & valid_str).any()):
+                    res = parsed.astype("datetime64[ns]")
+                    res.index = s.index
+                    res.name = s.name
+                    return _wrap_out(res)
+        except Exception:
+            pass
+
+    parsed_list = [_parse_f1_time_scalar(v, base_ts) for v in s.tolist()]
+    res = pd.Series(parsed_list, index=s.index, name=s.name, dtype="datetime64[ns]")
+    return _wrap_out(res)
+
+
 def run_sandbox_script(script_code: str, context: dict = None, timeout_s: float = 5.0):
     """在受限隔离命名空间中真机试跑 Python 算法代码，捕获真实 stdout/stderr 与返回值"""
     t0 = time.perf_counter()
@@ -720,7 +995,9 @@ def run_sandbox_script(script_code: str, context: dict = None, timeout_s: float 
             base_key = key_str[:-4] if key_str.lower().endswith(".csv") else key_str
             csv_key = base_key + ".csv"
             input_df_dict[base_key] = df
-            input_df_dict[csv_key] = df
+            input_df_dict[csv_key] = df.copy()
+
+    input_df_lower_index = {k.lower(): k for k in input_df_dict.keys()}
 
     if "prev_output_df" in context and context["prev_output_df"] is not None:
         prev_output_df = _to_dataframe(context["prev_output_df"])
@@ -731,11 +1008,35 @@ def run_sandbox_script(script_code: str, context: dict = None, timeout_s: float 
     else:
         prev_output_df = pd.DataFrame()
 
-    # 3. 单一命名空间隔离环境（确保顶层函数如 T/C 可互相引用同级变量）
+    raw_params = context.get("params")
+    params = dict(raw_params) if isinstance(raw_params, dict) else {}
+
+    def _helper_t(name: str) -> pd.DataFrame:
+        key = str(name).strip()
+        if key in input_df_dict:
+            return input_df_dict[key].copy()
+        alt = key[:-4] if key.lower().endswith(".csv") else key + ".csv"
+        if alt in input_df_dict:
+            return input_df_dict[alt].copy()
+        norm_key = (key[:-4] if key.lower().endswith(".csv") else key).lower()
+        ci_key = input_df_lower_index.get(norm_key) or input_df_lower_index.get(f"{norm_key}.csv")
+        if ci_key and ci_key in input_df_dict:
+            return input_df_dict[ci_key].copy()
+        return pd.DataFrame()
+
+    def _helper_c(df, name: str, default=None) -> pd.Series:
+        if df is None or not isinstance(df, pd.DataFrame):
+            return pd.Series(dtype=object)
+        if name in df.columns:
+            return df[name]
+        return pd.Series(default, index=df.index, dtype=object)
+
+    # 3. 单一命名空间隔离环境（与 python_worker.py 共享 T/C/params/in_polygon/parse_f1_time 契约）
     safe_builtins_dict = dict(SAFE_BUILTINS)
     exec_env = {
         "__builtins__": safe_builtins_dict,
         "math": math,
+        "datetime": datetime,
         "np": np,
         "numpy": np,
         "pd": pd,
@@ -743,6 +1044,11 @@ def run_sandbox_script(script_code: str, context: dict = None, timeout_s: float 
         "context": context,
         "input_df_dict": input_df_dict,
         "prev_output_df": prev_output_df,
+        "params": params,
+        "T": _helper_t,
+        "C": _helper_c,
+        "in_polygon": _in_polygon,
+        "parse_f1_time": _parse_f1_time,
     }
 
     try:

@@ -10,11 +10,11 @@ import { generateEvaluationReportMarkdown } from '../src/reports/report-generato
 import type { SituationModel, SystemEvaluationOutput } from '../src/core/types.ts';
 import viteConfig from '../vite.config.ts';
 
-test('Stage 19 任务 A：战术反哺建议与交战参数补丁全量覆盖全部 42 个 V4 内置算子', () => {
-  assert.equal(ALL_V4_OPERATOR_SCRIPTS.length, 42, '系统必须严格注册 42 项 V4 内置物理算子');
+test('Stage 19 任务 A：战术反哺建议与交战参数补丁全量覆盖全部 47 个 V4 内置算子', () => {
+  assert.equal(ALL_V4_OPERATOR_SCRIPTS.length, 47, '系统必须严格注册 47 项 V4 内置物理算子');
 
   const coveredKeys = new Set(Object.keys(ATOM_DIRECTIVES_REGISTRY));
-  assert.equal(coveredKeys.size, 42, '反哺参数补丁字典必须注册全部 42 个 V4 算子');
+  assert.equal(coveredKeys.size, 47, '反哺参数补丁字典必须注册全部 47 个 V4 算子');
 
   for (const op of ALL_V4_OPERATOR_SCRIPTS) {
     const atomRef = op.id;

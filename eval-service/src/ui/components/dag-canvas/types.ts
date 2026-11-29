@@ -500,3 +500,101 @@ export function computeVisibleDagSubgraph(
     collapsedAnchorByHiddenId,
   };
 }
+
+/**
+ * 节点右下角 (+) 快速顺向衍生选项定义
+ */
+export interface QuickSpawnOption {
+  type: string;
+  label: string;
+  description?: string;
+}
+
+/**
+ * 计算与指定节点相连的完整上下游血缘节点集合（用于血缘链路聚焦高亮）
+ */
+export function computeLineageNodeIds(
+  rootNodeId: string,
+  edges: DagCanvasEdge[],
+): Set<string> {
+  const result = new Set<string>([rootNodeId]);
+  const realEdges = edges.filter((e) => !e.isVirtualCollapsed);
+
+  const upAdj = new Map<string, string[]>();
+  const downAdj = new Map<string, string[]>();
+
+  for (const e of realEdges) {
+    const up = upAdj.get(e.targetNodeId);
+    if (up) up.push(e.sourceNodeId);
+    else upAdj.set(e.targetNodeId, [e.sourceNodeId]);
+
+    const down = downAdj.get(e.sourceNodeId);
+    if (down) down.push(e.targetNodeId);
+    else downAdj.set(e.sourceNodeId, [e.targetNodeId]);
+  }
+
+  // BFS 向上游回溯祖先
+  const upQueue = [rootNodeId];
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    for (const parentId of upAdj.get(cur) ?? []) {
+      if (!result.has(parentId)) {
+        result.add(parentId);
+        upQueue.push(parentId);
+      }
+    }
+  }
+
+  // BFS 向下游追踪后继
+  const downQueue = [rootNodeId];
+  while (downQueue.length > 0) {
+    const cur = downQueue.shift()!;
+    for (const childId of downAdj.get(cur) ?? []) {
+      if (!result.has(childId)) {
+        result.add(childId);
+        downQueue.push(childId);
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 将指定目标节点的所有入边权重按比例（若全为 0 则等权）归一化，使 Σw = 1.0000
+ */
+export function normalizeIncomingEdgeWeights(
+  targetNodeId: string,
+  edges: DagCanvasEdge[],
+): DagCanvasEdge[] {
+  const incoming = edges.filter(
+    (e) => !e.isVirtualCollapsed && e.targetNodeId === targetNodeId,
+  );
+  if (incoming.length === 0) return edges;
+
+  const rawTotal = incoming.reduce(
+    (acc, e) => acc + (typeof e.weight === 'number' && Number.isFinite(e.weight) && e.weight > 0 ? e.weight : 0),
+    0,
+  );
+
+  const nextWeights = new Map<string, number>();
+  let running = 0;
+  incoming.forEach((edge, idx) => {
+    let nextW: number;
+    if (idx === incoming.length - 1) {
+      nextW = Math.round(Math.max(0, 1 - running) * 10000) / 10000;
+    } else {
+      const share =
+        rawTotal > 0
+          ? (typeof edge.weight === 'number' && Number.isFinite(edge.weight) && edge.weight > 0 ? edge.weight : 0) / rawTotal
+          : 1 / incoming.length;
+      nextW = Math.round(share * 10000) / 10000;
+      running += nextW;
+    }
+    nextWeights.set(edge.id, nextW);
+  });
+
+  return edges.map((e) =>
+    nextWeights.has(e.id) ? { ...e, weight: nextWeights.get(e.id)! } : e,
+  );
+}

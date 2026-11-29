@@ -74,6 +74,10 @@ export interface V4OperatorRunContext {
   /** 显式按算子 ID 注入的参数覆盖 */
   paramOverridesByOperatorId?: Record<string, Record<string, unknown>>;
   globalParams?: Record<string, unknown>;
+  /** 蒙特卡洛单文件多 Run 切片：优先按 TimelineID 精确隔离 */
+  targetTimelineId?: string;
+  /** 蒙特卡洛单文件多 Run 切片：按 MC_Run / MonteCarloIteration 轮次隔离 */
+  mcRun?: number;
   cache?: DagNodeCache;
   pythonPool?: PythonWorkerPool;
   timeoutMs?: number;
@@ -168,29 +172,39 @@ function scanCsvDirectory(csvDir: string): {
   }
 }
 
-function resolveCsvFileFromScan(
+function resolveCsvFilesFromScan(
   files: Array<{ name: string; lowerName: string; fullPath: string; mtimeMs: number; size: number }>,
   tableName: string,
-): { name: string; lowerName: string; fullPath: string; mtimeMs: number; size: number } | undefined {
+): Array<{ name: string; lowerName: string; fullPath: string; mtimeMs: number; size: number }> {
   const baseLower = normTableKey(tableName);
-  if (!baseLower) return undefined;
+  if (!baseLower) return [];
   const candidates = [baseLower, ...(TABLE_ALIASES[baseLower] ?? [])];
 
   for (const cand of candidates) {
     const exact = `${cand}.csv`;
-    const hit = files.find((f) => f.lowerName === exact);
-    if (hit) return hit;
+    const exactHits = files.filter((f) => f.lowerName === exact);
+    if (exactHits.length > 0) return exactHits;
   }
 
   for (const cand of candidates) {
     const suffix = `_${cand}.csv`;
-    const matched = files.filter((f) => f.lowerName.endsWith(suffix)).sort((a, b) => a.lowerName.localeCompare(b.lowerName));
+    const matched = files
+      .filter((f) => f.lowerName.endsWith(suffix))
+      .sort((a, b) => a.lowerName.localeCompare(b.lowerName));
     if (matched.length > 0) {
-      return matched[matched.length - 1];
+      return matched;
     }
   }
 
-  return undefined;
+  return [];
+}
+
+function resolveCsvFileFromScan(
+  files: Array<{ name: string; lowerName: string; fullPath: string; mtimeMs: number; size: number }>,
+  tableName: string,
+): { name: string; lowerName: string; fullPath: string; mtimeMs: number; size: number } | undefined {
+  const matched = resolveCsvFilesFromScan(files, tableName);
+  return matched.length > 0 ? matched[matched.length - 1] : undefined;
 }
 
 function buildInputDfKeySet(inputDfDict?: Record<string, PythonTableInput>): Set<string> {
@@ -234,17 +248,36 @@ function computeDataSourceSignature(
     }
   }
 
-  const csvSummary: Array<{ table: string; file?: string; mtimeMs?: number; size?: number }> = [];
+  const csvSummary: Array<{
+    table: string;
+    files?: Array<{ file: string; mtimeMs: number; size: number }>;
+  }> = [];
   if (ctx.csvDir) {
     for (const tbl of Array.from(relevantTables).sort()) {
-      const matched = resolveCsvFileFromScan(csvScan.files, tbl);
+      const matchedList = resolveCsvFilesFromScan(csvScan.files, tbl);
       csvSummary.push(
-        matched
-          ? { table: tbl, file: matched.name, mtimeMs: matched.mtimeMs, size: matched.size }
+        matchedList.length > 0
+          ? {
+              table: tbl,
+              files: matchedList.map((m) => ({
+                file: m.name,
+                mtimeMs: m.mtimeMs,
+                size: m.size,
+              })),
+            }
           : { table: tbl },
       );
     }
   }
+
+  const normalizedTimelineId =
+    typeof ctx.targetTimelineId === 'string' && ctx.targetTimelineId.trim()
+      ? ctx.targetTimelineId.trim().toLowerCase()
+      : null;
+  const normalizedMcRun =
+    typeof ctx.mcRun === 'number' && Number.isFinite(ctx.mcRun)
+      ? Math.trunc(ctx.mcRun)
+      : null;
 
   const canonical = canonicalJsonStringify({
     csvDir: ctx.csvDir ? path.resolve(ctx.csvDir) : null,
@@ -252,6 +285,8 @@ function computeDataSourceSignature(
     csvSummary,
     inputSummary,
     hasExplicitPrev: ctx.prevOutputDf !== undefined && ctx.prevOutputDf !== null,
+    targetTimelineId: normalizedTimelineId,
+    mcRun: normalizedMcRun,
   });
   return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
@@ -323,8 +358,8 @@ function buildEvidenceRefs(
       continue;
     }
     if (ctx.csvDir && csvScan.exists) {
-      const matched = resolveCsvFileFromScan(csvScan.files, tbl);
-      if (matched) {
+      const matchedList = resolveCsvFilesFromScan(csvScan.files, tbl);
+      for (const matched of matchedList) {
         refs.push({
           source: 'csv',
           ref: `CSV:${matched.name}`,
@@ -551,6 +586,10 @@ export async function runV4OperatorDag(
           inputDfDict: ctx.inputDfDict,
           prevOutputDf: prevOutput,
           params: nodeCtx.resolvedParams,
+          ...(ctx.targetTimelineId !== undefined
+            ? { targetTimelineId: ctx.targetTimelineId }
+            : {}),
+          ...(ctx.mcRun !== undefined ? { mcRun: ctx.mcRun } : {}),
           timeoutMs: ctx.timeoutMs ?? (ctx.csvDir ? 60_000 : undefined),
         });
 

@@ -344,33 +344,9 @@ export class ComponentRegistryStore {
       for (const comp of BUILTIN_COMPONENTS) {
         this.sqliteStore.upsertV4Component({ ...comp, isBuiltin: true, isCustom: false }, true);
       }
-      if (this.filePath && fs.existsSync(this.filePath)) {
-        try {
-          const raw = fs.readFileSync(this.filePath, 'utf-8');
-          const list = JSON.parse(raw);
-          if (Array.isArray(list)) {
-            for (const item of list) {
-              if (item && item.id && !BUILTIN_COMPONENTS.some((b) => b.id === item.id)) {
-                this.sqliteStore.upsertV4Component(
-                  { ...item, isCustom: true, isBuiltin: false },
-                  false,
-                );
-              }
-            }
-          }
-        } catch {
-          // 容错降级
-        }
-      }
     }
-
-    this.builtinItems = this.sqliteStore.listV4Components({ builtinOnly: true });
+    this.builtinItems = [];
     this.customItems.clear();
-    for (const item of this.sqliteStore.listV4Components({ customOnly: true })) {
-      if (item?.id) {
-        this.customItems.set(item.id, { ...item, isCustom: true, isBuiltin: false });
-      }
-    }
   }
 
   private load(): void {
@@ -412,6 +388,9 @@ export class ComponentRegistryStore {
   }
 
   list(): ComponentManifest[] {
+    if (this.sqliteStore) {
+      return this.sqliteStore.listV4Components().map((c) => structuredClone(c));
+    }
     const list: ComponentManifest[] = [...this.builtinItems];
     for (const custom of this.customItems.values()) {
       list.push(custom);
@@ -420,6 +399,10 @@ export class ComponentRegistryStore {
   }
 
   get(id: string): ComponentManifest | null {
+    if (this.sqliteStore) {
+      const found = this.sqliteStore.getV4Component(id);
+      return found ? structuredClone(found) : null;
+    }
     const builtin = this.builtinItems.find((c) => c.id === id);
     if (builtin) return builtin;
     return this.customItems.get(id) || null;
@@ -431,7 +414,12 @@ export class ComponentRegistryStore {
       throw new Error(`组件导入校验失败: ${val.errors.join('; ')}`);
     }
 
-    if (this.builtinItems.some((c) => c.id === manifest.id)) {
+    if (this.sqliteStore) {
+      const existing = this.sqliteStore.getV4Component(manifest.id);
+      if (existing?.isBuiltin) {
+        throw new Error(`禁止覆盖内置核心组件 "${manifest.id}"`);
+      }
+    } else if (this.builtinItems.some((c) => c.id === manifest.id)) {
       throw new Error(`禁止覆盖内置核心组件 "${manifest.id}"`);
     }
 
@@ -444,26 +432,30 @@ export class ComponentRegistryStore {
       category: manifest.category || 'custom',
     };
 
-    this.customItems.set(item.id, item);
     if (this.sqliteStore) {
       this.sqliteStore.upsertV4Component(item, false);
-    } else {
-      this.save();
+      return structuredClone(item);
     }
+    this.customItems.set(item.id, item);
+    this.save();
     return item;
   }
 
   delete(id: string): boolean {
+    if (this.sqliteStore) {
+      const existing = this.sqliteStore.getV4Component(id);
+      if (!existing) return false;
+      if (existing.isBuiltin) {
+        throw new Error(`内置核心组件 "${id}" 受系统级保护，禁止删除`);
+      }
+      return this.sqliteStore.deleteV4Component(id);
+    }
     if (this.builtinItems.some((c) => c.id === id)) {
       throw new Error(`内置核心组件 "${id}" 受系统级保护，禁止删除`);
     }
     const existed = this.customItems.delete(id);
     if (existed) {
-      if (this.sqliteStore) {
-        this.sqliteStore.deleteV4Component(id);
-      } else {
-        this.save();
-      }
+      this.save();
     }
     return existed;
   }

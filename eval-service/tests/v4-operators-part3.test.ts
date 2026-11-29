@@ -31,9 +31,9 @@ describe('V4 Operators Part 3 (Ch 8 ROE Compliance & Fratricide Gate)', () => {
     await runner.dispose();
   });
 
-  it('1) exports exact 2 Ch-8 ROE operators, registers them in V4 registry (42 total) & pipelines (42 total)', () => {
+  it('1) exports exact 2 Ch-8 ROE operators, registers them in V4 registry (47 total) & pipelines (47 total)', () => {
     assert.strictEqual(V4_OPERATORS_PART3.length, 2);
-    assert.strictEqual(ALL_V4_OPERATOR_SCRIPTS.length, 42);
+    assert.strictEqual(ALL_V4_OPERATOR_SCRIPTS.length, 47);
     assert.ok(V4_OPERATOR_SPEC_MAP.has('roe.corridor_spatial_compliance'));
     assert.ok(V4_OPERATOR_SPEC_MAP.has('roe.fratricide_count'));
 
@@ -52,7 +52,7 @@ describe('V4 Operators Part 3 (Ch 8 ROE Compliance & Fratricide Gate)', () => {
 
     const pipelinesPath = path.resolve(import.meta.dirname, '..', 'data', 'operator-pipelines.json');
     const pipelines = JSON.parse(fs.readFileSync(pipelinesPath, 'utf-8')) as Record<string, unknown>;
-    assert.strictEqual(Object.keys(pipelines).length, 42);
+    assert.strictEqual(Object.keys(pipelines).length, 47);
     assert.ok(pipelines['roe.corridor_spatial_compliance']);
     assert.ok(pipelines['roe.fratricide_count']);
   });

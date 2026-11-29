@@ -6,11 +6,26 @@ import { locateCsvDirectory, readCsvTable, resolveCanonicalCsvEventName } from '
 export interface DerivedPipelineContract {
   csvTables: string[];
   csvColumns: string[];
+  tableColumns: Record<string, string[]>;
+  outputColumns: string[];
+  pythonCode?: string;
   defaultParams: Partial<OperatorDefaultParams>;
   unit?: string;
   optimalDirection?: OptimalDirection;
   discrepancyNotes: string[];
 }
+
+const CANONICAL_SPATIAL_OUTPUT_COLUMNS = [
+  'MissionID',
+  'MissionName',
+  'UnitID',
+  'UnitName',
+  'ActiveDuration_s',
+  'InCorridorDuration_s',
+  'UnitComplianceRate',
+  'MinMargin_km',
+  'ComplianceStatus',
+];
 
 /**
  * 自动从画布算法流水线节点中解析契约字段与运行参数
@@ -19,10 +34,23 @@ export interface DerivedPipelineContract {
 export function deriveContractFromNodes(nodes: any[]): DerivedPipelineContract {
   const tableSet = new Set<string>();
   const colSet = new Set<string>();
+  const tableColumnSets = new Map<string, Set<string>>();
   const defaultParams: Partial<OperatorDefaultParams> = {};
   let unit: string | undefined;
   let optimalDirection: OptimalDirection | undefined;
   const topologyParts: string[] = [];
+
+  const ensureTableColSet = (tableName: string): Set<string> => {
+    let set = tableColumnSets.get(tableName);
+    if (!set) {
+      set = new Set<string>();
+      tableColumnSets.set(tableName, set);
+    }
+    return set;
+  };
+
+  let derivedOutputColumns: string[] = [];
+  const pythonScriptNodes: any[] = [];
 
   for (const n of nodes || []) {
     if (!n) continue;
@@ -30,28 +58,41 @@ export function deriveContractFromNodes(nodes: any[]): DerivedPipelineContract {
 
     // 1. data_input 节点（直接抽取数据源底表与选择的列）
     if (n.type === 'data_input') {
+      let cleanTable = '';
       if (cfg.csvTable && typeof cfg.csvTable === 'string') {
-        const cleanTable = cfg.csvTable.replace(/\.csv$/i, '').trim();
-        if (cleanTable) tableSet.add(cleanTable);
+        cleanTable = cfg.csvTable.replace(/\.csv$/i, '').trim();
+        if (cleanTable) {
+          tableSet.add(cleanTable);
+          ensureTableColSet(cleanTable);
+        }
       }
       if (Array.isArray(cfg.selectedColumns)) {
         for (const col of cfg.selectedColumns) {
           if (typeof col === 'string' && col.trim()) {
-            colSet.add(col.trim());
+            const c = col.trim();
+            colSet.add(c);
+            if (cleanTable) ensureTableColSet(cleanTable).add(c);
           }
         }
       }
       if (cfg.filterField && typeof cfg.filterField === 'string' && cfg.filterField.trim()) {
-        colSet.add(cfg.filterField.trim());
+        const f = cfg.filterField.trim();
+        colSet.add(f);
+        if (cleanTable) ensureTableColSet(cleanTable).add(f);
       }
     }
 
     // 2. spatial 空间几何节点
     if (n.type === 'spatial') {
+      let cleanGeomTable = '';
       if (cfg.geomTable && typeof cfg.geomTable === 'string') {
-        const cleanTable = cfg.geomTable.replace(/\.csv$/i, '').trim();
-        if (cleanTable) tableSet.add(cleanTable);
+        cleanGeomTable = cfg.geomTable.replace(/\.csv$/i, '').trim();
+        if (cleanGeomTable) {
+          tableSet.add(cleanGeomTable);
+          ensureTableColSet(cleanGeomTable);
+        }
       }
+      const geomFieldKeys = new Set(['geomLonField', 'geomLatField', 'geomGroupField', 'geomOrderField']);
       for (const fieldKey of [
         'geomLonField',
         'geomLatField',
@@ -65,32 +106,72 @@ export function deriveContractFromNodes(nodes: any[]): DerivedPipelineContract {
       ]) {
         const f = cfg[fieldKey];
         if (typeof f === 'string' && f.trim()) {
-          colSet.add(f.trim());
+          const cleanField = f.trim();
+          colSet.add(cleanField);
+          if (cleanGeomTable && geomFieldKeys.has(fieldKey)) {
+            ensureTableColSet(cleanGeomTable).add(cleanField);
+          }
         }
       }
       if (cfg.minSafeMarginKm !== undefined && cfg.minSafeMarginKm !== null && cfg.minSafeMarginKm !== '') {
         const val = Number(cfg.minSafeMarginKm);
         if (Number.isFinite(val)) defaultParams.minSafeMarginKm = val;
       }
+      if (Array.isArray(cfg.outputColumns)) {
+        const cols = cfg.outputColumns
+          .filter((c: unknown): c is string => typeof c === 'string' && c.trim().length > 0)
+          .map((c: string) => c.trim());
+        derivedOutputColumns = cols.length > 0 ? Array.from(new Set(cols)) : [...CANONICAL_SPATIAL_OUTPUT_COLUMNS];
+      } else {
+        derivedOutputColumns = [...CANONICAL_SPATIAL_OUTPUT_COLUMNS];
+      }
       topologyParts.push(`空间几何判定规则 [${cfg.spatialRule || 'corridor_check'}]`);
     }
 
     // 2.5 python_script 节点
     if (n.type === 'python_script') {
+      pythonScriptNodes.push(n);
       topologyParts.push(`Python 算法沙箱 [${n.title || '执行内核'}]`);
       if (Array.isArray(cfg.outputColumns)) {
+        const pyCols: string[] = [];
         for (const c of cfg.outputColumns) {
-          if (typeof c === 'string' && c.trim()) colSet.add(c.trim());
+          if (typeof c === 'string' && c.trim()) {
+            const cleanCol = c.trim();
+            colSet.add(cleanCol);
+            pyCols.push(cleanCol);
+          }
+        }
+        if (pyCols.length > 0) {
+          derivedOutputColumns = Array.from(new Set(pyCols));
         }
       }
     }
 
-    // 3. group_agg 节点
+    // 2.8 inline_calc 行内衍生节点
+    if (n.type === 'inline_calc' && Array.isArray(cfg.derivedColumns)) {
+      const derivedCols: string[] = [];
+      for (const dc of cfg.derivedColumns) {
+        const colName = dc?.columnName || dc?.name;
+        if (typeof colName === 'string' && colName.trim()) {
+          derivedCols.push(colName.trim());
+        }
+      }
+      if (derivedCols.length > 0) {
+        derivedOutputColumns = Array.from(new Set([...derivedOutputColumns, ...derivedCols]));
+      }
+    }
+
+    // 3. group_agg 节点（纯净输出：仅包含分组键与聚合输出列）
     if (n.type === 'group_agg') {
+      const aggOutCols: string[] = [];
       const keys = cfg.groupKeys || cfg.groupBy || [];
       if (Array.isArray(keys)) {
         for (const k of keys) {
-          if (typeof k === 'string' && k.trim()) colSet.add(k.trim());
+          if (typeof k === 'string' && k.trim()) {
+            const cleanKey = k.trim();
+            colSet.add(cleanKey);
+            aggOutCols.push(cleanKey);
+          }
         }
       }
       const aggs = cfg.aggregations || cfg.metrics || [];
@@ -98,8 +179,17 @@ export function deriveContractFromNodes(nodes: any[]): DerivedPipelineContract {
         for (const agg of aggs) {
           if (agg?.sourceField && typeof agg.sourceField === 'string' && agg.sourceField.trim()) {
             colSet.add(agg.sourceField.trim());
+          } else if (agg?.sourceColumn && typeof agg.sourceColumn === 'string' && agg.sourceColumn.trim()) {
+            colSet.add(agg.sourceColumn.trim());
+          }
+          const outCol = agg?.outputField || agg?.targetField;
+          if (typeof outCol === 'string' && outCol.trim()) {
+            aggOutCols.push(outCol.trim());
           }
         }
+      }
+      if (aggOutCols.length > 0) {
+        derivedOutputColumns = Array.from(new Set(aggOutCols));
       }
       topologyParts.push(`分组聚合 [${(keys || []).join(', ') || '全局'}]`);
     }
@@ -120,16 +210,52 @@ export function deriveContractFromNodes(nodes: any[]): DerivedPipelineContract {
         const val = Number(cfg.thresholdHigh);
         if (Number.isFinite(val)) defaultParams.thresholdHigh = val;
       }
+      if (Array.isArray(cfg.outputColumns)) {
+        const explicitOut = cfg.outputColumns
+          .filter((c: unknown): c is string => typeof c === 'string' && c.trim().length > 0)
+          .map((c: string) => c.trim());
+        if (explicitOut.length > 0) {
+          derivedOutputColumns = Array.from(new Set(explicitOut));
+        }
+      } else if (
+        derivedOutputColumns.length === 0 &&
+        typeof cfg.targetField === 'string' &&
+        cfg.targetField.trim()
+      ) {
+        derivedOutputColumns = [cfg.targetField.trim()];
+      }
+    }
+  }
+
+  let pythonCode: string | undefined;
+  if (pythonScriptNodes.length === 1) {
+    const pyCfg = pythonScriptNodes[0].config || {};
+    const rawCode =
+      typeof pyCfg.pythonScriptCode === 'string'
+        ? pyCfg.pythonScriptCode
+        : typeof pyCfg.pythonCode === 'string'
+          ? pyCfg.pythonCode
+          : '';
+    if (rawCode.trim().length > 0) {
+      pythonCode = rawCode;
     }
   }
 
   const csvTables = Array.from(tableSet);
   const csvColumns = Array.from(colSet);
+  const tableColumns: Record<string, string[]> = {};
+  for (const [tbl, cols] of tableColumnSets.entries()) {
+    tableColumns[tbl] = Array.from(cols);
+  }
+  const outputColumns = Array.from(new Set(derivedOutputColumns));
   const note = `与画布算法编排节点深度同步：自动接入 ${csvTables.length} 张事件底表 (${csvTables.join(', ')})，引用 ${csvColumns.length} 个核心计算字段${topologyParts.length > 0 ? `，经 ${topologyParts.join(' ➔ ')} 输出指标` : ''}。`;
 
   return {
     csvTables,
     csvColumns,
+    tableColumns,
+    outputColumns,
+    ...(pythonCode !== undefined ? { pythonCode } : {}),
     defaultParams,
     unit,
     optimalDirection,

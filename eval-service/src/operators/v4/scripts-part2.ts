@@ -242,8 +242,8 @@ if (
     and {"DetectionTime", "IdentificationTime"}.issubset(prev_output_df.columns)
 ):
     c_prev = prev_output_df.copy()
-    c_prev["DetectionTime"] = pd.to_datetime(c_prev["DetectionTime"], errors="coerce")
-    c_prev["IdentificationTime"] = pd.to_datetime(c_prev["IdentificationTime"], errors="coerce")
+    c_prev["DetectionTime"] = parse_f1_time(c_prev["DetectionTime"])
+    c_prev["IdentificationTime"] = parse_f1_time(c_prev["IdentificationTime"])
     c_prev = c_prev.dropna(subset=["DetectionTime", "IdentificationTime"])
     delta = (c_prev["IdentificationTime"] - c_prev["DetectionTime"]).dt.total_seconds()
     keep = delta > min_lat
@@ -271,7 +271,7 @@ else:
     ):
         cmap = eng[["ContactID", "ContactActualUnitID"]].dropna().drop_duplicates("ContactID")
         d = d.merge(cmap, on="ContactID", how="inner")
-    d["Time"] = pd.to_datetime(d["Time"], errors="coerce")
+    d["Time"] = parse_f1_time(d["Time"])
     d = d.dropna(subset=["Time"])
     st = (
         C(d, "IdentificationStatus").astype(str)
@@ -369,7 +369,7 @@ else:
         )
     )
     d = det[["ContactID", "Time"]].rename(columns={"Time": "DetectedTime"})
-    d["DetectedTime"] = pd.to_datetime(d["DetectedTime"], errors="coerce")
+    d["DetectedTime"] = parse_f1_time(d["DetectedTime"])
     d = d.merge(c, on="ContactID", how="inner")
 
     if (
@@ -378,7 +378,7 @@ else:
         and {"WeaponID", "Time"}.issubset(endgame.columns)
     ):
         eg = endgame[["WeaponID", "Time"]].rename(columns={"Time": "EndgameTime"})
-        eg["EndgameTime"] = pd.to_datetime(eg["EndgameTime"], errors="coerce")
+        eg["EndgameTime"] = parse_f1_time(eg["EndgameTime"])
         d = d.merge(eg, left_on="ContactActualUnitID", right_on="WeaponID", how="inner")
     else:
         d["EndgameTime"] = pd.NaT
@@ -405,7 +405,7 @@ else:
         output_df = grp[COLS].copy()
         for col_t in ["发现时间", "结束时间"]:
             output_df[col_t] = (
-                pd.to_datetime(output_df[col_t], errors="coerce")
+                parse_f1_time(output_df[col_t])
                 .dt.strftime("%Y-%m-%d %H:%M:%S")
                 .fillna("")
             )
@@ -590,7 +590,7 @@ else:
         sc["_status"] = C(sc, "SensorStatus", "Operational").astype(str)
         if not component.empty and {"Time", "ComponentStatus"}.issubset(component.columns):
             comp = component.copy()
-            comp["Time"] = pd.to_datetime(comp["Time"], errors="coerce")
+            comp["Time"] = parse_f1_time(comp["Time"])
             comp = comp.dropna(subset=["Time"]).sort_values("Time")
             if not comp.empty and "ComponentID" in comp.columns and "SensorID" in sc.columns:
                 last = comp.groupby("ComponentID")["ComponentStatus"].last()
@@ -609,7 +609,7 @@ else:
         output_df = pd.DataFrame(columns=COLS)
     else:
         tick_times = (
-            pd.to_datetime(C(tick, "Time", pd.NaT), errors="coerce").dropna()
+            parse_f1_time(C(tick, "Time", pd.NaT)).dropna()
             if not tick.empty
             else pd.Series(dtype="datetime64[ns]")
         )
@@ -617,7 +617,7 @@ else:
         dest_time = {}
         if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
             dd = destroyed.copy()
-            dd["Time"] = pd.to_datetime(dd["Time"], errors="coerce")
+            dd["Time"] = parse_f1_time(dd["Time"])
             dest_time = dd.dropna(subset=["Time"]).groupby("UnitID")["Time"].first().to_dict()
 
         num_cols = [
@@ -628,7 +628,7 @@ else:
         frames = []
         if not positions.empty and {"Time", "UnitID"}.issubset(positions.columns) and num_cols:
             p = positions[["Time", "UnitID"] + num_cols].copy()
-            p["Time"] = pd.to_datetime(p["Time"], errors="coerce")
+            p["Time"] = parse_f1_time(p["Time"])
             for c in num_cols:
                 p[c] = pd.to_numeric(p[c], errors="coerce").astype(float)
             p = p.dropna(subset=["Time", "UnitID"])
@@ -695,7 +695,7 @@ else:
 
 if not output_df.empty:
     output_df["时间"] = (
-        pd.to_datetime(output_df["时间"], errors="coerce")
+        parse_f1_time(output_df["时间"])
         .dt.strftime("%Y-%m-%d %H:%M:%S")
         .fillna("")
     )
@@ -846,14 +846,14 @@ if uj_df.empty or not {"UnitID", "Time", "Status"}.issubset(uj_df.columns):
     output_df = pd.DataFrame(columns=COLS)
 else:
     uj = uj_df.copy()
-    uj["Time"] = pd.to_datetime(uj["Time"], errors="coerce")
+    uj["Time"] = parse_f1_time(uj["Time"])
     uj = uj.dropna(subset=["UnitID", "Time"])
     if uj.empty:
         output_df = pd.DataFrame(columns=COLS)
     else:
         uj["_jammed"] = C(uj, "Status").astype(str).str.lower().eq("jammed")
         tick_times = (
-            pd.to_datetime(C(tick, "Time", pd.NaT), errors="coerce").dropna()
+            parse_f1_time(C(tick, "Time", pd.NaT)).dropna()
             if not tick.empty
             else pd.Series(dtype="datetime64[ns]")
         )
@@ -862,7 +862,7 @@ else:
         dest_time = {}
         if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
             dd = destroyed.copy()
-            dd["Time"] = pd.to_datetime(dd["Time"], errors="coerce")
+            dd["Time"] = parse_f1_time(dd["Time"])
             dest_time = (
                 dd.dropna(subset=["UnitID", "Time"])
                 .sort_values("Time")
@@ -887,7 +887,7 @@ else:
                 ts.append(dest_time.get(uid, t_end))
             if len(ts) % 2 != 0:
                 ts.append(dest_time.get(uid, t_end))
-            s = pd.Series(pd.to_datetime(ts)).dropna()
+            s = pd.Series(parse_f1_time(ts)).dropna()
             duration = (
                 float(
                     (
@@ -984,14 +984,14 @@ else:
         output_df = pd.DataFrame(columns=COLS)
     else:
         state = jam.copy()
-        state["Time"] = pd.to_datetime(state["Time"], errors="coerce")
+        state["Time"] = parse_f1_time(state["Time"])
         state["_jammed"] = (
             C(state, "IsJammed", False).astype(str).str.lower().isin(["true", "1", "1.0"])
         )
         state = state.dropna(subset=["CommID", "Time"])
 
         tick_times = (
-            pd.to_datetime(C(tick, "Time", pd.NaT), errors="coerce").dropna()
+            parse_f1_time(C(tick, "Time", pd.NaT)).dropna()
             if not tick.empty
             else pd.Series(dtype="datetime64[ns]")
         )
@@ -1009,7 +1009,7 @@ else:
         dest_time = {}
         if not destroyed.empty and {"UnitID", "Time"}.issubset(destroyed.columns):
             dd = destroyed.copy()
-            dd["Time"] = pd.to_datetime(dd["Time"], errors="coerce")
+            dd["Time"] = parse_f1_time(dd["Time"])
             dest_time = (
                 dd.dropna(subset=["UnitID", "Time"])
                 .sort_values("Time")
@@ -1046,7 +1046,7 @@ else:
                 ts.append(end)
             if len(ts) % 2 != 0:
                 ts.append(end)
-            s = pd.Series(pd.to_datetime(ts)).dropna()
+            s = pd.Series(parse_f1_time(ts)).dropna()
             if len(s) < 2:
                 continue
             jammed_sec = float(

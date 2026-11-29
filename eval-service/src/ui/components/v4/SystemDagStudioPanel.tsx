@@ -12,6 +12,8 @@ import {
   FilePlus2,
   GitBranch,
   Layers,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -548,6 +550,7 @@ export function SystemDagStudioPanel({
   const didInitRef = useRef(false);
 
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [isCanvasFullscreen, setIsCanvasFullscreen] = useState(true);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [systemConfigOpen, setSystemConfigOpen] = useState(false);
 
@@ -922,12 +925,12 @@ export function SystemDagStudioPanel({
     });
   }, [effects, effectSearch, effectDomainFilter]);
 
-  // 从效果库点击添加到画布
+  // 从效果库点击或拖拽添加到画布
   const handleAddEffectFromLibrary = useCallback(
-    (eff: EffectDefinition) => {
+    (eff: EffectDefinition, positionOverride?: { x: number; y: number }) => {
       const idx = activeSystem.nodes.length + 1;
       const nodeId = `sn_${eff.effectId.replace(/[^a-zA-Z0-9_]/g, '_')}_${Date.now().toString(36).slice(-3)}`;
-      const pos = {
+      const pos = positionOverride ?? {
         x: 340 + (idx % 3) * 290,
         y: 80 + Math.floor(idx / 3) * 170,
       };
@@ -954,7 +957,13 @@ export function SystemDagStudioPanel({
   const handleAddInlineEffectNode = useCallback(
     (
       role: 'effect' | 'gate',
-      options?: { gateMode?: 'hard' | 'soft'; namePrefix?: string; defaultX?: number },
+      options?: {
+        gateMode?: 'hard' | 'soft';
+        namePrefix?: string;
+        defaultX?: number;
+        position?: { x: number; y: number };
+        connectFromNodeId?: string;
+      },
     ) => {
       const idx = activeSystem.nodes.length + 1;
       const uid = Date.now().toString(36).slice(-4);
@@ -991,21 +1000,68 @@ export function SystemDagStudioPanel({
         },
       };
 
+      const sourceNode = options?.connectFromNodeId
+        ? activeSystem.nodes.find((n) => n.id === options.connectFromNodeId)
+        : undefined;
+
       const newNode: SystemDagNode = {
         id: nodeId,
         kind: role,
         label: inlineDef.name,
-        position: {
-          x: options?.defaultX ?? 420 + (idx % 3) * 240,
-          y: 90 + Math.floor(idx / 3) * 165,
-        },
+        position: options?.position
+          ? options.position
+          : sourceNode
+            ? { x: sourceNode.position.x + 352, y: sourceNode.position.y }
+            : {
+                x: options?.defaultX ?? 420 + (idx % 3) * 240,
+                y: 90 + Math.floor(idx / 3) * 165,
+              },
         inlineEffect: inlineDef,
       };
 
       setActiveSystem((prev) => ({
         ...prev,
         nodes: [...prev.nodes, newNode],
+        edges: sourceNode
+          ? [
+              ...prev.edges,
+              {
+                id: `se_${sourceNode.id}_${nodeId}_${uid}`,
+                sourceNodeId: sourceNode.id,
+                targetNodeId: nodeId,
+                weight: 1.0,
+              },
+            ]
+          : prev.edges,
         terminalEffectNodeId: prev.terminalEffectNodeId || nodeId,
+      }));
+      setSelectedNodeId(nodeId);
+      setSelectedEdgeId(null);
+      setDrawerTab('basic');
+    },
+    [activeSystem.nodes, availableMetricOptions],
+  );
+
+  // 添加指标代理节点 metric_proxy
+  const handleAddMetricProxyNode = useCallback(
+    (positionOverride?: { x: number; y: number }) => {
+      const idx = activeSystem.nodes.length + 1;
+      const uid = Date.now().toString(36).slice(-4);
+      const defaultMetric = availableMetricOptions[0];
+      const nodeId = `mp_${uid}`;
+      const newNode: SystemDagNode = {
+        id: nodeId,
+        kind: 'metric_proxy',
+        label: defaultMetric ? `指标 · ${defaultMetric.metricId}` : `指标代理 ${idx}`,
+        refId: defaultMetric?.metricId ?? '',
+        position: positionOverride ?? {
+          x: 70,
+          y: 80 + (idx % 4) * 165,
+        },
+      };
+      setActiveSystem((prev) => ({
+        ...prev,
+        nodes: [...prev.nodes, newNode],
       }));
       setSelectedNodeId(nodeId);
       setSelectedEdgeId(null);
@@ -1013,31 +1069,6 @@ export function SystemDagStudioPanel({
     },
     [activeSystem.nodes.length, availableMetricOptions],
   );
-
-  // 添加指标代理节点 metric_proxy
-  const handleAddMetricProxyNode = useCallback(() => {
-    const idx = activeSystem.nodes.length + 1;
-    const uid = Date.now().toString(36).slice(-4);
-    const defaultMetric = availableMetricOptions[0];
-    const nodeId = `mp_${uid}`;
-    const newNode: SystemDagNode = {
-      id: nodeId,
-      kind: 'metric_proxy',
-      label: defaultMetric ? `指标 · ${defaultMetric.metricId}` : `指标代理 ${idx}`,
-      refId: defaultMetric?.metricId ?? '',
-      position: {
-        x: 70,
-        y: 80 + (idx % 4) * 165,
-      },
-    };
-    setActiveSystem((prev) => ({
-      ...prev,
-      nodes: [...prev.nodes, newNode],
-    }));
-    setSelectedNodeId(nodeId);
-    setSelectedEdgeId(null);
-    setDrawerTab('basic');
-  }, [activeSystem.nodes.length, availableMetricOptions]);
 
   // 另存为独立复用效果 (POST /api/v4/effects)
   const handleSaveAsReusableEffect = useCallback(async () => {
@@ -1917,10 +1948,18 @@ export function SystemDagStudioPanel({
     }
   }, [viewMode]);
 
+  const isFullCanvas = viewMode === 'canvas' && isCanvasFullscreen;
+
   return (
     <div
       ref={rootRef}
-      className="flex flex-col gap-3 rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100"
+      className={
+        isFullCanvas
+          ? 'fixed inset-0 z-50 flex flex-col gap-2 bg-[#0d1117] p-2.5 text-slate-100 overflow-hidden'
+          : viewMode === 'canvas'
+            ? 'flex flex-col gap-2.5 rounded-xl border border-[#30363d] bg-[#0d1117] p-2.5 text-slate-100 h-[calc(100dvh-124px)] min-h-[640px] overflow-hidden'
+            : 'flex flex-col gap-3 rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100'
+      }
     >
       {/* 顶部控制栏：列表态精简栏 vs 详情态返回/编辑栏 */}
       {viewMode === 'list' ? (
@@ -2122,6 +2161,21 @@ export function SystemDagStudioPanel({
               <Save className="h-3.5 w-3.5" />
               <span>{saving ? '保存中...' : '保存'}</span>
             </button>
+
+            {viewMode === 'canvas' && (
+              <button
+                type="button"
+                onClick={() => setIsCanvasFullscreen((prev) => !prev)}
+                title={isCanvasFullscreen ? '退出全屏' : '全屏沉浸编排'}
+                className="inline-flex items-center justify-center rounded-md border border-[#30363d] bg-[#0d1117] p-1.5 text-slate-300 hover:border-slate-500 hover:text-white transition cursor-pointer"
+              >
+                {isCanvasFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
 
             {/* 更多 ▾ 紧凑下拉菜单 */}
             <div className="relative" ref={moreMenuRef}>
@@ -3073,7 +3127,7 @@ export function SystemDagStudioPanel({
           </div>
 
           {/* 主体三段布局：左侧可折叠节点栏 + 中央 DAG 画布 + 右侧 3-Tab 抽屉 */}
-          <div className="flex min-h-[580px] flex-1 flex-col gap-3 overflow-hidden lg:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden lg:flex-row">
             {/* 左侧可折叠窄组件栏 */}
             <aside
               className={`flex shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] transition-all duration-200 ${
@@ -3139,7 +3193,7 @@ export function SystemDagStudioPanel({
                       icon: Layers,
                       cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/70',
                       iconCls: 'text-emerald-400',
-                      onClick: handleAddMetricProxyNode,
+                      onClick: () => handleAddMetricProxyNode(),
                     },
                     {
                       key: 'gate',
@@ -3174,12 +3228,17 @@ export function SystemDagStudioPanel({
                     <button
                       key={item.key}
                       type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/f1-system-node', item.key);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
                       onClick={item.onClick}
-                      title={`${item.title}：${item.desc}（点击添加至画布）`}
+                      title={`${item.title}：${item.desc}（点击或拖拽至画布指定位置）`}
                       className={
                         paletteCollapsed
-                          ? `flex items-center justify-center rounded-lg border p-2 transition cursor-pointer ${item.cls}`
-                          : `flex items-start gap-2 rounded-lg border px-2 py-1.5 text-left transition cursor-pointer ${item.cls}`
+                          ? `flex items-center justify-center rounded-lg border p-2 transition cursor-grab active:cursor-grabbing ${item.cls}`
+                          : `flex items-start gap-2 rounded-lg border px-2 py-1.5 text-left transition cursor-grab active:cursor-grabbing ${item.cls}`
                       }
                     >
                       <Icon
@@ -3243,9 +3302,17 @@ export function SystemDagStudioPanel({
                       filteredEffects.map((eff) => (
                         <div
                           key={eff.effectId}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData(
+                              'application/f1-system-node',
+                              `effect_lib:${eff.effectId}`,
+                            );
+                            e.dataTransfer.effectAllowed = 'copy';
+                          }}
                           onClick={() => handleAddEffectFromLibrary(eff)}
-                          title="点击将该复用效果投入体系画布"
-                          className="group rounded-lg border border-[#30363d] bg-[#0d1117] p-2 text-left transition hover:border-indigo-400/60 hover:bg-[#1b2230] cursor-pointer"
+                          title="点击或拖拽将该复用效果投入体系画布"
+                          className="group rounded-lg border border-[#30363d] bg-[#0d1117] p-2 text-left transition hover:border-indigo-400/60 hover:bg-[#1b2230] cursor-grab active:cursor-grabbing"
                         >
                           <div className="flex items-start justify-between gap-1">
                             <span className="text-[11px] font-semibold text-slate-100 group-hover:text-indigo-200">
@@ -3308,8 +3375,47 @@ export function SystemDagStudioPanel({
                 selectedNodeId={selectedNodeId}
                 selectedEdgeId={selectedEdgeId}
                 showOutline={false}
-                outlineSide="right"
-                emptyStateText="从左侧组件栏添加能力维度 / 指标代理 / 门控 / 效果节点"
+                outlineSide="left"
+                dropMimeType="application/f1-system-node"
+                onDropPayload={(payload, pos) => {
+                  if (payload === 'metric_proxy') {
+                    handleAddMetricProxyNode(pos);
+                  } else if (payload === 'dimension') {
+                    handleAddInlineEffectNode('effect', { namePrefix: '能力维度', position: pos });
+                  } else if (payload === 'gate') {
+                    handleAddInlineEffectNode('gate', { gateMode: 'hard', position: pos });
+                  } else if (payload === 'effect') {
+                    handleAddInlineEffectNode('effect', { namePrefix: '效果合成', position: pos });
+                  } else if (payload.startsWith('effect_lib:')) {
+                    const effId = payload.slice('effect_lib:'.length);
+                    const eff = effects.find((item) => item.effectId === effId);
+                    if (eff) handleAddEffectFromLibrary(eff, pos);
+                  }
+                }}
+                quickSpawnOptions={[
+                  { type: 'dimension', label: '能力维度', description: '多子效果加权聚合维度' },
+                  { type: 'effect', label: '效果合成', description: '独立或复合效果合成节点' },
+                  { type: 'gate', label: '红线门控 (GATE)', description: '安全红线与状态告警' },
+                ]}
+                onQuickSpawn={(sourceNodeId, targetType) => {
+                  if (targetType === 'dimension') {
+                    handleAddInlineEffectNode('effect', {
+                      namePrefix: '能力维度',
+                      connectFromNodeId: sourceNodeId,
+                    });
+                  } else if (targetType === 'gate') {
+                    handleAddInlineEffectNode('gate', {
+                      gateMode: 'hard',
+                      connectFromNodeId: sourceNodeId,
+                    });
+                  } else {
+                    handleAddInlineEffectNode('effect', {
+                      namePrefix: '效果合成',
+                      connectFromNodeId: sourceNodeId,
+                    });
+                  }
+                }}
+                emptyStateText="从左侧组件栏拖拽或点击添加能力维度 / 指标代理 / 门控 / 效果节点"
                 onSelectNode={(nid) => {
                   setSelectedNodeId(nid);
                   if (nid) setSelectedEdgeId(null);
@@ -3328,7 +3434,10 @@ export function SystemDagStudioPanel({
             </div>
 
             {/* 右侧抽屉：3-Tab 分栏（基础与权重 | 评分与门控 | 评估证据） */}
-            <aside className="flex max-h-[680px] w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[400px] xl:w-[430px]">
+            <aside
+              data-inspector-drawer="true"
+              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[400px] xl:w-[430px]"
+            >
               <div className="flex items-center justify-between gap-2 border-b border-[#30363d] bg-[#0d1117]/85 px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <Sliders className="h-3.5 w-3.5 shrink-0 text-indigo-400" />

@@ -23,3 +23,4 @@
 - 交付前必须运行 `npm --prefix eval-service test`，确保全量自动化测试 100% 通过（0 fail）。
 - 涉及前端修改必须执行 `npm --prefix eval-service run build:ui` 验证打包无报错。
 - 严禁通过修改测试断言的方式硬凑测试通过。
+- 文档同步更新：每次改完代码并验证通过后，必须同步在 `eval-service/MILESTONE-LOG.md` 追加更新记录（含时间、改动范围与实测结果）；若涉及接口、架构或用法变更，同步更新 `eval-service/README.md` 或 `eval-service/docs/` 对应文档。

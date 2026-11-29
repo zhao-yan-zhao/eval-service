@@ -322,9 +322,7 @@
             "UnitLatitude",
             "UnitAltitude_m",
             "SurvivalStatus"
-          ],
-          "filterField": "UnitSide",
-          "filterEquals": "Blue"
+          ]
         },
         "runtime": {
           "status": "success",
@@ -832,7 +830,7 @@
           "optimalDirection": "larger_is_better",
           "thresholdLow": 0.85,
           "thresholdHigh": 0.95,
-          "targetSystemId": "sys_bvr_air_combat_v1",
+          "targetSystemId": "sys_v4_corridor_compliance",
           "targetDimensionId": "dim_bvr_command_control"
         },
         "runtime": {
@@ -7912,6 +7910,675 @@
       "optimalDirection": "smaller_is_better",
       "discrepancyNotes": [
         "与画布算法编排节点深度同步：自动接入 2 张事件底表 (WeaponEndgame, UnitCreated)，按 WeaponID 去重并过滤武器实体，输出 FratricideCount 供硬红线门控消费。"
+      ]
+    }
+  },
+  "roe.wra_engagement_compliance": {
+    "operatorId": "roe.wra_engagement_compliance",
+    "pipelineTitle": "武器交战规则（WRA）遵从率",
+    "nodes": [
+      {
+        "id": "node_in_roe_wra_WeaponFired",
+        "type": "data_input",
+        "title": "数据输入：WeaponFired",
+        "description": "从推演事件底表 WeaponFired.csv 提取开火平台、武器型号、目标水平/斜距与齐射编号",
+        "x": 120,
+        "y": 120,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "WeaponFired",
+          "selectedColumns": [
+            "Time",
+            "FiringUnitID",
+            "FiringUnitName",
+            "FiringUnitType",
+            "FiringUnitClass",
+            "FiringUnitSide",
+            "WeaponID",
+            "WeaponName",
+            "WeaponType",
+            "WeaponClass",
+            "TargetContactID",
+            "TargetContactActualUnitID",
+            "TargetContactRangeHoriz_nm",
+            "TargetContactRangeSlant_nm",
+            "SalvoID"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_py_roe_wra_engagement_compliance",
+        "type": "python_script",
+        "title": "Python 算法内核：武器交战规则（WRA）遵从率",
+        "description": "核验每次武器发射的射距包线 [minRangeNm, maxRangeNm] 与齐射枚数上限 maxSalvoCount，输出分方/平台/武器维度的 WRA 合规率",
+        "x": 480,
+        "y": 120,
+        "config": {
+          "pythonScriptCode": "import re\nimport pandas as pd\nimport numpy as np\n\nfired = T(\"WeaponFired\")\nunits = T(\"UnitCreated\")\n\nCOLS = [\n    \"分方\",\n    \"发射平台型号\",\n    \"武器型号\",\n    \"开火总次数\",\n    \"射距合规次数\",\n    \"齐射合规次数\",\n    \"WRA合规率\",\n]\n\nmin_range_nm = float(params.get(\"minRangeNm\", 5))\nmax_range_nm = float(params.get(\"maxRangeNm\", 120))\nmax_salvo_count = int(float(params.get(\"maxSalvoCount\", 2)))\n\nWEAPON_TYPES = {\"武器\", \"weapon\", \"weapons\", \"missile\", \"munitions\", \"torpedo\", \"bomb\"}\n\ndef _is_weapon(val):\n    if pd.isna(val):\n        return False\n    return str(val).strip().lower() in WEAPON_TYPES\n\ndef _clean_weapon_model(w_class, w_name):\n    if pd.notna(w_class) and str(w_class).strip():\n        return re.sub(r\"\\s+#\\d+$\", \"\", str(w_class).strip())\n    if pd.notna(w_name) and str(w_name).strip():\n        return re.sub(r\"\\s+#\\d+$\", \"\", str(w_name).strip())\n    return \"未知武器\"\n\nif fired.empty:\n    raise ValueError(\"WeaponFired 表为空，缺少实证发射事件（Fail-Closed）\")\n\nhas_horiz = \"TargetContactRangeHoriz_nm\" in fired.columns\nhas_slant = \"TargetContactRangeSlant_nm\" in fired.columns\nif not (has_horiz or has_slant):\n    raise ValueError(\"WeaponFired 缺少射距字段 TargetContactRangeHoriz_nm / TargetContactRangeSlant_nm，无法评估 WRA 合规性（Fail-Closed）\")\n\n# 构造可选 UnitCreated 查找表（用于剔除武器平台与补齐型号/分方）\nunit_type_map = {}\nunit_class_map = {}\nunit_side_map = {}\nif not units.empty and \"UnitID\" in units.columns:\n    u_dedup = units.dropna(subset=[\"UnitID\"]).copy()\n    u_dedup[\"_uid_l\"] = u_dedup[\"UnitID\"].astype(str).str.strip().str.lower()\n    u_dedup = u_dedup.drop_duplicates(\"_uid_l\")\n    if \"UnitType\" in u_dedup.columns:\n        unit_type_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitType\"]))\n    if \"UnitClass\" in u_dedup.columns:\n        unit_class_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitClass\"].fillna(\"\").astype(str)))\n    us_col = \"UnitSide\" if \"UnitSide\" in u_dedup.columns else (\"Side\" if \"Side\" in u_dedup.columns else None)\n    if us_col:\n        unit_side_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[us_col].fillna(\"\").astype(str)))\n\ndf = fired.copy()\nif \"FiringUnitID\" in df.columns:\n    df[\"_fuid_l\"] = df[\"FiringUnitID\"].fillna(\"\").astype(str).str.strip().str.lower()\nelse:\n    df[\"_fuid_l\"] = \"\"\n\n# 显式剔除发射平台本身为武器的记录\nif \"FiringUnitType\" in df.columns:\n    df = df[~df[\"FiringUnitType\"].map(_is_weapon)].copy()\nif unit_type_map:\n    df = df[~df[\"_fuid_l\"].map(lambda k: _is_weapon(unit_type_map.get(k)))].copy()\n\nif df.empty:\n    raise ValueError(\"剔除武器实体后 WeaponFired 无有效平台发射记录（Fail-Closed）\")\n\n# 合并水平射距与斜距，缺失全量射距时 Fail-Closed\nhoriz_ser = pd.to_numeric(df[\"TargetContactRangeHoriz_nm\"], errors=\"coerce\") if has_horiz else pd.Series(np.nan, index=df.index)\nslant_ser = pd.to_numeric(df[\"TargetContactRangeSlant_nm\"], errors=\"coerce\") if has_slant else pd.Series(np.nan, index=df.index)\ndf[\"_range_nm\"] = horiz_ser.fillna(slant_ser)\n\nif not bool(df[\"_range_nm\"].notna().any()):\n    raise ValueError(\"WeaponFired 射距字段全部为空/无效数值，无法评估 WRA 合规性（Fail-Closed）\")\n\n# 归一化分方、平台型号、武器型号\nraw_side = C(df, \"FiringUnitSide\", \"\").fillna(\"\").astype(str).str.strip()\nmapped_side = df[\"_fuid_l\"].map(unit_side_map).fillna(\"\").astype(str).str.strip()\ndf[\"_side\"] = np.where(raw_side != \"\", raw_side, np.where(mapped_side != \"\", mapped_side, \"未知\"))\n\nraw_cls = C(df, \"FiringUnitClass\", \"\").fillna(\"\").astype(str).str.strip()\nmapped_cls = df[\"_fuid_l\"].map(unit_class_map).fillna(\"\").astype(str).str.strip()\nraw_name = C(df, \"FiringUnitName\", \"\").fillna(\"\").astype(str).str.strip()\ndf[\"_platform_model\"] = np.where(\n    raw_cls != \"\",\n    raw_cls,\n    np.where(mapped_cls != \"\", mapped_cls, np.where(raw_name != \"\", raw_name, \"未知平台\")),\n)\n\nw_cls_ser = C(df, \"WeaponClass\", np.nan)\nw_name_ser = C(df, \"WeaponName\", np.nan)\ndf[\"_weapon_model\"] = [_clean_weapon_model(wc, wn) for wc, wn in zip(w_cls_ser, w_name_ser)]\n\n# 射距合规判定\ndf[\"_range_ok\"] = df[\"_range_nm\"].notna() & (df[\"_range_nm\"] >= min_range_nm) & (df[\"_range_nm\"] <= max_range_nm)\n\n# 齐射归组与合规判定（优先使用 SalvoID；空 SalvoID 时按同平台同目标同武器 5 秒时间窗聚簇）\nraw_salvo = C(df, \"SalvoID\", \"\").fillna(\"\").astype(str).str.strip()\nhas_time = \"Time\" in df.columns\ndf[\"_t\"] = parse_f1_time(df[\"Time\"]) if has_time else pd.NaT\n\ntgt_ser = C(df, \"TargetContactID\", \"\").fillna(\"\").astype(str).str.strip()\nif \"TargetContactActualUnitID\" in df.columns:\n    alt_tgt = df[\"TargetContactActualUnitID\"].fillna(\"\").astype(str).str.strip()\n    tgt_ser = np.where(tgt_ser != \"\", tgt_ser, alt_tgt)\ndf[\"_tgt\"] = tgt_ser\ndf[\"_salvo_key\"] = \"\"\n\nhas_sid_mask = raw_salvo != \"\"\nif bool(has_sid_mask.any()):\n    df.loc[has_sid_mask, \"_salvo_key\"] = (\n        \"SID|\"\n        + df.loc[has_sid_mask, \"_side\"].astype(str)\n        + \"|\"\n        + df.loc[has_sid_mask, \"_fuid_l\"].astype(str)\n        + \"|\"\n        + raw_salvo.loc[has_sid_mask]\n    )\n\nno_sid_mask = ~has_sid_mask\nif bool(no_sid_mask.any()):\n    sub = df.loc[no_sid_mask, [\"_side\", \"_fuid_l\", \"_tgt\", \"_weapon_model\", \"_t\"]].copy()\n    sub[\"_orig_idx\"] = sub.index\n    sub = sub.sort_values([\"_side\", \"_fuid_l\", \"_tgt\", \"_weapon_model\", \"_t\", \"_orig_idx\"], kind=\"mergesort\")\n    cluster_keys = {}\n    cluster_seq = 0\n    for (_, _, _, _), grp in sub.groupby([\"_side\", \"_fuid_l\", \"_tgt\", \"_weapon_model\"], sort=False):\n        prev_t = None\n        for idx_v, tv in zip(grp[\"_orig_idx\"], grp[\"_t\"]):\n            if prev_t is None or pd.isna(tv) or pd.isna(prev_t):\n                cluster_seq += 1\n            else:\n                if (tv - prev_t).total_seconds() > 5.0:\n                    cluster_seq += 1\n            cluster_keys[idx_v] = \"WIN|\" + str(cluster_seq)\n            prev_t = tv\n    df.loc[no_sid_mask, \"_salvo_key\"] = df.loc[no_sid_mask].index.map(cluster_keys)\n\nsalvo_sizes = df.groupby(\"_salvo_key\")[\"_salvo_key\"].transform(\"size\")\ndf[\"_salvo_ok\"] = salvo_sizes <= max_salvo_count\ndf[\"_both_ok\"] = df[\"_range_ok\"] & df[\"_salvo_ok\"]\n\nrows = []\nfor (side_v, plat_v, wpn_v), g in df.groupby([\"_side\", \"_platform_model\", \"_weapon_model\"], sort=False):\n    total_cnt = int(len(g))\n    range_cnt = int(g[\"_range_ok\"].sum())\n    salvo_cnt = int(g[\"_salvo_ok\"].sum())\n    both_cnt = int(g[\"_both_ok\"].sum())\n    rows.append(\n        {\n            \"分方\": str(side_v),\n            \"发射平台型号\": str(plat_v),\n            \"武器型号\": str(wpn_v),\n            \"开火总次数\": total_cnt,\n            \"射距合规次数\": range_cnt,\n            \"齐射合规次数\": salvo_cnt,\n            \"WRA合规率\": round(both_cnt / total_cnt, 4) if total_cnt > 0 else 0.0,\n        }\n    )\n\noutput_df = pd.DataFrame(rows, columns=COLS)",
+          "pythonTimeoutMs": 5000,
+          "outputColumns": [
+            "分方",
+            "发射平台型号",
+            "武器型号",
+            "开火总次数",
+            "射距合规次数",
+            "齐射合规次数",
+            "WRA合规率"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_out_roe_wra_engagement_compliance",
+        "type": "result_output",
+        "title": "指标输出：武器交战规则（WRA）遵从率",
+        "description": "输出计算结果 [WRA合规率] 至指标图与 ROE 合规评估体系",
+        "x": 860,
+        "y": 120,
+        "config": {
+          "targetField": "WRA合规率",
+          "indicatorName": "武器交战规则（WRA）遵从率",
+          "indicatorUnit": "ratio",
+          "optimalDirection": "larger_is_better"
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_in_WeaponFired_to_py_wra",
+        "sourceNodeId": "node_in_roe_wra_WeaponFired",
+        "targetNodeId": "node_py_roe_wra_engagement_compliance",
+        "label": "WeaponFired 数据流"
+      },
+      {
+        "id": "edge_py_to_out_wra",
+        "sourceNodeId": "node_py_roe_wra_engagement_compliance",
+        "targetNodeId": "node_out_roe_wra_engagement_compliance",
+        "label": "规范计算结果 [WRA合规率]"
+      }
+    ],
+    "dataset": null,
+    "updatedAt": "2026-11-28T00:50:00.000Z",
+    "f1FieldContract": {
+      "csvTables": [
+        "WeaponFired"
+      ],
+      "csvColumns": [
+        "Time",
+        "FiringUnitID",
+        "FiringUnitName",
+        "FiringUnitType",
+        "FiringUnitClass",
+        "FiringUnitSide",
+        "WeaponID",
+        "WeaponName",
+        "WeaponType",
+        "WeaponClass",
+        "TargetContactID",
+        "TargetContactActualUnitID",
+        "TargetContactRangeHoriz_nm",
+        "TargetContactRangeSlant_nm",
+        "SalvoID"
+      ],
+      "defaultParams": {
+        "minRangeNm": 5,
+        "maxRangeNm": 120,
+        "maxSalvoCount": 2
+      },
+      "unit": "ratio",
+      "optimalDirection": "larger_is_better",
+      "discrepancyNotes": [
+        "与画布算法编排节点深度同步：接入 WeaponFired 事件底表，核验射距与齐射约束并输出 WRA合规率。"
+      ]
+    }
+  },
+  "roe.emcon_emission_discipline": {
+    "operatorId": "roe.emcon_emission_discipline",
+    "pipelineTitle": "电磁静默（EMCON）辐射纪律遵从率",
+    "nodes": [
+      {
+        "id": "node_in_roe_emcon_ComponentStatusChanged",
+        "type": "data_input",
+        "title": "数据输入：ComponentStatusChanged",
+        "description": "从 ComponentStatusChanged.csv 提取传感器有源开机状态 (SensorIsActive) 与时标序列",
+        "x": 120,
+        "y": 80,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "ComponentStatusChanged",
+          "selectedColumns": [
+            "Time",
+            "ComponentID",
+            "ComponentName",
+            "ComponentStatus",
+            "SensorIsActive",
+            "PlatformID",
+            "PlatformName",
+            "UnitID",
+            "UnitName",
+            "Side"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_in_roe_emcon_UnitCreated",
+        "type": "data_input",
+        "title": "数据输入：UnitCreated",
+        "description": "从 UnitCreated.csv 关联作战平台分方并过滤武器实体 (UnitType == \"武器\")",
+        "x": 120,
+        "y": 220,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "UnitCreated",
+          "selectedColumns": [
+            "UnitID",
+            "UnitName",
+            "UnitType",
+            "UnitSide",
+            "Side"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_py_roe_emcon_emission_discipline",
+        "type": "python_script",
+        "title": "Python 算法内核：电磁静默（EMCON）辐射纪律遵从率",
+        "description": "基于 ComponentStatusChanged 与 SensorCreated 计算非武器平台有源辐射时长占比与电磁静默遵从率",
+        "x": 480,
+        "y": 150,
+        "config": {
+          "pythonScriptCode": "import pandas as pd\nimport numpy as np\n\ncomp = T(\"ComponentStatusChanged\")\nunits = T(\"UnitCreated\")\nsensors = T(\"SensorCreated\")\n\nCOLS = [\n    \"分方\",\n    \"单元ID\",\n    \"单元名\",\n    \"主动辐射时长_秒\",\n    \"总观测时长_秒\",\n    \"电磁静默遵从率\",\n]\n\nsilent_start_sec = float(params.get(\"silentWindowStartSec\", 0))\nsilent_end_sec = float(params.get(\"silentWindowEndSec\", 0))\n\nWEAPON_TYPES = {\"武器\", \"weapon\", \"weapons\", \"missile\", \"munitions\", \"torpedo\", \"bomb\"}\nPASSIVE_KEYWORDS = (\n    \"esm\",\n    \"rwr\",\n    \"irst\",\n    \"flir\",\n    \"passive\",\n    \"optical\",\n    \"eyeball\",\n    \"visual\",\n    \"infrared\",\n    \"eo \",\n    \"eo/\",\n    \"tv camera\",\n    \"laser warning\",\n    \"无源\",\n    \"被动\",\n    \"光电\",\n    \"红外\",\n    \"目视\",\n    \"告警接收\",\n)\nACTIVE_OVERRIDE_KEYWORDS = (\"active\", \"radar\", \"jammer\", \"oecm\", \"decm\", \"有源\", \"主动\", \"雷达\", \"干扰机\")\n\ndef _is_weapon(val):\n    if pd.isna(val):\n        return False\n    return str(val).strip().lower() in WEAPON_TYPES\n\ndef _parse_bool(val):\n    if pd.isna(val):\n        return None\n    if isinstance(val, (bool, np.bool_)):\n        return bool(val)\n    s = str(val).strip().lower()\n    if s in (\"true\", \"1\", \"yes\", \"on\", \"active\", \"emitting\", \"operational_active\"):\n        return True\n    if s in (\"false\", \"0\", \"no\", \"off\", \"inactive\", \"silent\"):\n        return False\n    return None\n\ndef _is_passive_sensor(name):\n    if pd.isna(name):\n        return False\n    s = str(name).strip().lower()\n    if not s:\n        return False\n    for kw in ACTIVE_OVERRIDE_KEYWORDS:\n        if kw in s:\n            return False\n    for kw in PASSIVE_KEYWORDS:\n        if kw in s:\n            return True\n    return False\n\ndef _merge_intervals(intervals):\n    if not intervals:\n        return []\n    ordered = sorted(intervals, key=lambda x: x[0])\n    merged = [ordered[0]]\n    for s, e in ordered[1:]:\n        ps, pe = merged[-1]\n        if s <= pe:\n            if e > pe:\n                merged[-1] = (ps, e)\n        else:\n            merged.append((s, e))\n    return merged\n\nif comp.empty:\n    raise ValueError(\"ComponentStatusChanged 表为空，无法评估电磁静默纪律（Fail-Closed）\")\nplat_id_col = \"PlatformID\" if \"PlatformID\" in comp.columns else (\"UnitID\" if \"UnitID\" in comp.columns else None)\nplat_name_col = \"PlatformName\" if \"PlatformName\" in comp.columns else (\"UnitName\" if \"UnitName\" in comp.columns else None)\ncomp_side_col = \"UnitSide\" if \"UnitSide\" in comp.columns else (\"Side\" if \"Side\" in comp.columns else None)\nif plat_id_col is None or \"Time\" not in comp.columns:\n    raise ValueError(\"ComponentStatusChanged 缺少必需列 PlatformID/UnitID 或 Time（Fail-Closed）\")\n\n# 构造单元元信息与武器剔除映射\nunit_type_map = {}\nunit_name_map = {}\nunit_side_map = {}\nunit_display_id = {}\nif not units.empty and \"UnitID\" in units.columns:\n    u_dedup = units.dropna(subset=[\"UnitID\"]).copy()\n    u_dedup[\"_uid_l\"] = u_dedup[\"UnitID\"].astype(str).str.strip().str.lower()\n    u_dedup = u_dedup.drop_duplicates(\"_uid_l\")\n    unit_display_id = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitID\"].astype(str)))\n    if \"UnitType\" in u_dedup.columns:\n        unit_type_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitType\"]))\n    if \"UnitName\" in u_dedup.columns:\n        unit_name_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitName\"].fillna(u_dedup[\"UnitID\"]).astype(str)))\n    us_col = \"UnitSide\" if \"UnitSide\" in u_dedup.columns else (\"Side\" if \"Side\" in u_dedup.columns else None)\n    if us_col:\n        unit_side_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[us_col].fillna(\"未知\").astype(str)))\n\n# 解析可选 SensorCreated（识别传感器名单、无源判定与初始有源状态）\nknown_sensor_ids = set()\nsensor_name_map = {}\nsensor_init_events = []\nall_timestamps = []\n\nif not sensors.empty and {\"UnitID\", \"SensorID\"}.issubset(sensors.columns):\n    s_df = sensors.dropna(subset=[\"UnitID\", \"SensorID\"]).copy()\n    s_df[\"_uid_l\"] = s_df[\"UnitID\"].astype(str).str.strip().str.lower()\n    s_df[\"_sid_l\"] = s_df[\"SensorID\"].astype(str).str.strip().str.lower()\n    if \"Time\" in s_df.columns:\n        s_df[\"_t\"] = parse_f1_time(s_df[\"Time\"])\n        valid_st = s_df[\"_t\"].dropna()\n        if not valid_st.empty:\n            all_timestamps.extend(valid_st.tolist())\n    else:\n        s_df[\"_t\"] = pd.NaT\n\n    for _, srow in s_df.iterrows():\n        uid_l = str(srow[\"_uid_l\"])\n        sid_l = str(srow[\"_sid_l\"])\n        if _is_weapon(unit_type_map.get(uid_l)):\n            continue\n        sname = str(srow[\"SensorName\"]) if \"SensorName\" in s_df.columns and pd.notna(srow[\"SensorName\"]) else \"\"\n        known_sensor_ids.add(sid_l)\n        if sname:\n            sensor_name_map[sid_l] = sname\n        if uid_l not in unit_display_id:\n            unit_display_id[uid_l] = str(srow[\"UnitID\"])\n        if uid_l not in unit_name_map and \"UnitName\" in s_df.columns and pd.notna(srow[\"UnitName\"]):\n            unit_name_map[uid_l] = str(srow[\"UnitName\"])\n        if not _is_passive_sensor(sname):\n            init_act = _parse_bool(srow[\"SensorIsActive\"]) if \"SensorIsActive\" in s_df.columns else None\n            if init_act is not None:\n                sensor_init_events.append((uid_l, sid_l, srow[\"_t\"], init_act))\n\nc_df = comp.dropna(subset=[plat_id_col]).copy()\nc_df[\"_uid_l\"] = c_df[plat_id_col].astype(str).str.strip().str.lower()\nc_df[\"_t\"] = parse_f1_time(c_df[\"Time\"])\nc_df = c_df.dropna(subset=[\"_t\"])\n\n# 显式剔除武器平台\nc_df = c_df[~c_df[\"_uid_l\"].map(lambda k: _is_weapon(unit_type_map.get(k)))].copy()\n\nif c_df.empty:\n    raise ValueError(\"ComponentStatusChanged 无有效非武器平台的时间序列记录（Fail-Closed）\")\n\nall_timestamps.extend(c_df[\"_t\"].tolist())\nt_min = min(all_timestamps)\nt_max = max(all_timestamps)\n\nwin_start = t_min + pd.Timedelta(seconds=max(0.0, silent_start_sec))\nif silent_end_sec > 0:\n    win_end = t_min + pd.Timedelta(seconds=silent_end_sec)\nelse:\n    win_end = t_max\n\nif win_end < win_start:\n    raise ValueError(\"静默窗口配置无效：silentWindowEndSec 小于 silentWindowStartSec\")\n\ntotal_obs_sec = max(0.0, (win_end - win_start).total_seconds())\n\n# 补全单元显示名、分方与 ID\nfor _, crow in c_df.iterrows():\n    uid_l = str(crow[\"_uid_l\"])\n    if uid_l not in unit_display_id:\n        unit_display_id[uid_l] = str(crow[plat_id_col])\n    if uid_l not in unit_name_map and plat_name_col is not None and pd.notna(crow[plat_name_col]):\n        unit_name_map[uid_l] = str(crow[plat_name_col])\n    if uid_l not in unit_side_map and comp_side_col is not None and pd.notna(crow[comp_side_col]):\n        s_val = str(crow[comp_side_col]).strip()\n        if s_val:\n            unit_side_map[uid_l] = s_val\n\n# 按 (uid_l, comp_id_l) 收集所有有源传感器的状态跳变时间线\nevents_by_unit_sensor = {}\nobserved_units = []\nseen_units = set()\n\ndef _touch_unit(uid_l):\n    if uid_l not in seen_units:\n        seen_units.add(uid_l)\n        observed_units.append(uid_l)\n\nfor uid_l, sid_l, st_t, init_act in sensor_init_events:\n    _touch_unit(uid_l)\n    eff_t = st_t if pd.notna(st_t) else t_min\n    events_by_unit_sensor.setdefault((uid_l, sid_l), []).append((eff_t, 0, init_act))\n\nc_df[\"_ord\"] = np.arange(len(c_df))\nfor _, crow in c_df.iterrows():\n    uid_l = str(crow[\"_uid_l\"])\n    _touch_unit(uid_l)\n    cid_raw = crow[\"ComponentID\"] if \"ComponentID\" in c_df.columns and pd.notna(crow[\"ComponentID\"]) else \"\"\n    cid_l = str(cid_raw).strip().lower() if str(cid_raw).strip() else \"_default_sensor\"\n    cname = str(crow[\"ComponentName\"]) if \"ComponentName\" in c_df.columns and pd.notna(crow[\"ComponentName\"]) else sensor_name_map.get(cid_l, \"\")\n\n    act_flag = _parse_bool(crow[\"SensorIsActive\"]) if \"SensorIsActive\" in c_df.columns else None\n    if act_flag is None:\n        # 跳过非传感器组件（如发动机、挂架等无 SensorIsActive 语义的记录）\n        continue\n    if _is_passive_sensor(cname):\n        # 排除 ESM/RWR/IRST/光电等无源被动传感器\n        continue\n    events_by_unit_sensor.setdefault((uid_l, cid_l), []).append((crow[\"_t\"], int(crow[\"_ord\"]) + 1, act_flag))\n\nrows = []\nfor uid_l in observed_units:\n    unit_intervals = []\n    any_active_point = False\n    for (u_key, _cid), ev_list in events_by_unit_sensor.items():\n        if u_key != uid_l:\n            continue\n        ev_list_sorted = sorted(ev_list, key=lambda x: (x[0], x[1]))\n        cur_on = None\n        for ev_t, _, is_act in ev_list_sorted:\n            if is_act:\n                any_active_point = True\n                if cur_on is None:\n                    cur_on = ev_t\n            else:\n                if cur_on is not None:\n                    if ev_t > cur_on:\n                        unit_intervals.append((cur_on, ev_t))\n                    cur_on = None\n        if cur_on is not None and win_end > cur_on:\n            unit_intervals.append((cur_on, win_end))\n\n    clipped = []\n    for s_t, e_t in unit_intervals:\n        cs = s_t if s_t >= win_start else win_start\n        ce = e_t if e_t <= win_end else win_end\n        if ce > cs:\n            clipped.append((cs, ce))\n\n    merged = _merge_intervals(clipped)\n    active_sec = sum((e - s).total_seconds() for s, e in merged)\n    if total_obs_sec > 0.0:\n        active_sec = min(active_sec, total_obs_sec)\n        discipline_rate = round(max(0.0, min(1.0, 1.0 - active_sec / total_obs_sec)), 4)\n    else:\n        discipline_rate = 0.0 if any_active_point else 1.0\n\n    rows.append(\n        {\n            \"分方\": str(unit_side_map.get(uid_l, \"未知\")),\n            \"单元ID\": str(unit_display_id.get(uid_l, uid_l)),\n            \"单元名\": str(unit_name_map.get(uid_l, unit_display_id.get(uid_l, uid_l))),\n            \"主动辐射时长_秒\": round(float(active_sec), 2),\n            \"总观测时长_秒\": round(float(total_obs_sec), 2),\n            \"电磁静默遵从率\": float(discipline_rate),\n        }\n    )\n\noutput_df = pd.DataFrame(rows, columns=COLS)",
+          "pythonTimeoutMs": 5000,
+          "outputColumns": [
+            "分方",
+            "单元ID",
+            "单元名",
+            "主动辐射时长_秒",
+            "总观测时长_秒",
+            "电磁静默遵从率"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_out_roe_emcon_emission_discipline",
+        "type": "result_output",
+        "title": "指标输出：电磁静默（EMCON）辐射纪律遵从率",
+        "description": "输出计算结果 [电磁静默遵从率] 至指标图与 ROE 合规评估体系",
+        "x": 860,
+        "y": 150,
+        "config": {
+          "targetField": "电磁静默遵从率",
+          "indicatorName": "电磁静默（EMCON）辐射纪律遵从率",
+          "indicatorUnit": "ratio",
+          "optimalDirection": "larger_is_better"
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_in_CompStatus_to_py_emcon",
+        "sourceNodeId": "node_in_roe_emcon_ComponentStatusChanged",
+        "targetNodeId": "node_py_roe_emcon_emission_discipline",
+        "label": "ComponentStatusChanged 数据流"
+      },
+      {
+        "id": "edge_in_UnitCreated_to_py_emcon",
+        "sourceNodeId": "node_in_roe_emcon_UnitCreated",
+        "targetNodeId": "node_py_roe_emcon_emission_discipline",
+        "label": "UnitCreated 数据流"
+      },
+      {
+        "id": "edge_py_to_out_emcon",
+        "sourceNodeId": "node_py_roe_emcon_emission_discipline",
+        "targetNodeId": "node_out_roe_emcon_emission_discipline",
+        "label": "规范计算结果 [电磁静默遵从率]"
+      }
+    ],
+    "dataset": null,
+    "updatedAt": "2026-11-28T00:50:00.000Z",
+    "f1FieldContract": {
+      "csvTables": [
+        "ComponentStatusChanged"
+      ],
+      "csvColumns": [
+        "Time",
+        "ComponentID",
+        "ComponentName",
+        "ComponentStatus",
+        "SensorIsActive",
+        "PlatformID",
+        "PlatformName",
+        "UnitID",
+        "UnitName",
+        "Side"
+      ],
+      "defaultParams": {
+        "silentWindowStartSec": 0,
+        "silentWindowEndSec": 0
+      },
+      "unit": "ratio",
+      "optimalDirection": "larger_is_better",
+      "discrepancyNotes": [
+        "与画布算法编排节点深度同步：接入 ComponentStatusChanged 与 UnitCreated 底表，过滤武器实体并输出 电磁静默遵从率。"
+      ]
+    }
+  },
+  "roe.pid_before_fire_rate": {
+    "operatorId": "roe.pid_before_fire_rate",
+    "pipelineTitle": "开火前明确识别（PID）合规率",
+    "nodes": [
+      {
+        "id": "node_in_roe_pid_WeaponFired",
+        "type": "data_input",
+        "title": "数据输入：WeaponFired",
+        "description": "从 WeaponFired.csv 提取武器开火时标、发射方分方与目标航迹 ID",
+        "x": 120,
+        "y": 80,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "WeaponFired",
+          "selectedColumns": [
+            "Time",
+            "FiringUnitID",
+            "FiringUnitType",
+            "FiringUnitSide",
+            "WeaponID",
+            "TargetContactID",
+            "TargetContactActualUnitID"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_in_roe_pid_DetectionIdentificationChanged",
+        "type": "data_input",
+        "title": "数据输入：DetectionIdentificationChanged",
+        "description": "从 DetectionIdentificationChanged.csv 提取航迹识别等级演化时标与识别状态",
+        "x": 120,
+        "y": 220,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "DetectionIdentificationChanged",
+          "selectedColumns": [
+            "Time",
+            "ContactID",
+            "ContactName",
+            "IdentificationStatus",
+            "SensorPlatformID"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_py_roe_pid_before_fire_rate",
+        "type": "python_script",
+        "title": "Python 算法内核：开火前明确识别（PID）合规率",
+        "description": "比对每次武器发射时间与目标航迹首次达成明确分类/型号识别时间，统计分方 PID 开火合规率",
+        "x": 480,
+        "y": 150,
+        "config": {
+          "pythonScriptCode": "import pandas as pd\nimport numpy as np\n\nfired = T(\"WeaponFired\")\ndet = T(\"DetectionIdentificationChanged\")\nunits = T(\"UnitCreated\")\n\nCOLS = [\"分方\", \"开火总次数\", \"明确识别后开火次数\", \"PID开火合规率\"]\nrequire_exact_class = bool(params.get(\"requireExactClass\", False))\n\nWEAPON_TYPES = {\"武器\", \"weapon\", \"weapons\", \"missile\", \"munitions\", \"torpedo\", \"bomb\"}\n\ndef _is_weapon(val):\n    if pd.isna(val):\n        return False\n    return str(val).strip().lower() in WEAPON_TYPES\n\ndef _norm_side(val):\n    if pd.isna(val):\n        return \"\"\n    s = str(val).strip().lower()\n    if s in (\"红方\", \"red\", \"red side\", \"红\"):\n        return \"red\"\n    if s in (\"蓝方\", \"blue\", \"blue side\", \"蓝\"):\n        return \"blue\"\n    if s in (\"绿方\", \"green\", \"green side\", \"绿\"):\n        return \"green\"\n    return s\n\nif fired.empty:\n    raise ValueError(\"WeaponFired 表为空，无开火事件可评估 PID 合规率（Fail-Closed）\")\nif not {\"Time\", \"TargetContactID\"}.issubset(fired.columns):\n    raise ValueError(\"WeaponFired 缺少必需列 Time 或 TargetContactID（Fail-Closed）\")\nif det.empty:\n    raise ValueError(\"DetectionIdentificationChanged 表为空，缺少识别状态实证数据（Fail-Closed）\")\nif not {\"Time\", \"ContactID\", \"IdentificationStatus\"}.issubset(det.columns):\n    raise ValueError(\"DetectionIdentificationChanged 缺少必需列 Time / ContactID / IdentificationStatus（Fail-Closed）\")\n\nif require_exact_class:\n    VALID_PID_STATUSES = {\"knownclass\", \"preciseid\", \"3\", \"4\", \"已知型号\", \"精确识别\"}\nelse:\n    VALID_PID_STATUSES = {\"knowntype\", \"knownclass\", \"preciseid\", \"2\", \"3\", \"4\", \"已知类型\", \"已知型号\", \"精确识别\"}\n\n# 单元阵营与类型查找表\nunit_type_map = {}\nunit_side_map = {}\nif not units.empty and \"UnitID\" in units.columns:\n    u_dedup = units.dropna(subset=[\"UnitID\"]).copy()\n    u_dedup[\"_uid_l\"] = u_dedup[\"UnitID\"].astype(str).str.strip().str.lower()\n    u_dedup = u_dedup.drop_duplicates(\"_uid_l\")\n    if \"UnitType\" in u_dedup.columns:\n        unit_type_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitType\"]))\n    us_col = \"UnitSide\" if \"UnitSide\" in u_dedup.columns else (\"Side\" if \"Side\" in u_dedup.columns else None)\n    if us_col:\n        unit_side_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[us_col].fillna(\"\").astype(str)))\n\n# 解析识别状态达标的最早时间\nd = det.dropna(subset=[\"ContactID\"]).copy()\nd[\"_cid_l\"] = d[\"ContactID\"].astype(str).str.strip().str.lower()\nd[\"_t\"] = parse_f1_time(d[\"Time\"])\nd = d.dropna(subset=[\"_t\"])\nd[\"_st_l\"] = d[\"IdentificationStatus\"].fillna(\"\").astype(str).str.strip().str.lower()\nd_pid = d[d[\"_st_l\"].isin(VALID_PID_STATUSES)].copy()\n\nif \"SensorPlatformID\" in d_pid.columns and unit_side_map:\n    d_pid[\"_obs_side_raw\"] = d_pid[\"SensorPlatformID\"].fillna(\"\").astype(str).str.strip().str.lower().map(unit_side_map).fillna(\"\")\n    d_pid[\"_obs_side_norm\"] = d_pid[\"_obs_side_raw\"].map(_norm_side)\nelse:\n    d_pid[\"_obs_side_norm\"] = \"\"\n\nhas_obs_side = bool((d_pid[\"_obs_side_norm\"] != \"\").any()) if not d_pid.empty else False\n\nearliest_by_side_cid = {}\nearliest_global_cid = {}\nif not d_pid.empty:\n    for cid_l, grp in d_pid.groupby(\"_cid_l\", sort=False):\n        t_first_all = grp[\"_t\"].min()\n        # 仅当该接触存在无分方归属的探测行，或整体无分方信息时写入全局回退表\n        if (not has_obs_side) or bool((grp[\"_obs_side_norm\"] == \"\").any()):\n            earliest_global_cid[str(cid_l)] = t_first_all\n        for obs_ns, sgrp in grp[grp[\"_obs_side_norm\"] != \"\"].groupby(\"_obs_side_norm\", sort=False):\n            earliest_by_side_cid[(str(obs_ns), str(cid_l))] = sgrp[\"_t\"].min()\n\n# 清洗开火记录并剔除武器实体发射\nf = fired.copy()\nf[\"_fuid_l\"] = C(f, \"FiringUnitID\", \"\").fillna(\"\").astype(str).str.strip().str.lower()\nif \"FiringUnitType\" in f.columns:\n    f = f[~f[\"FiringUnitType\"].map(_is_weapon)].copy()\nif unit_type_map:\n    f = f[~f[\"_fuid_l\"].map(lambda k: _is_weapon(unit_type_map.get(k)))].copy()\n\nf[\"_t\"] = parse_f1_time(f[\"Time\"])\nf = f.dropna(subset=[\"_t\"])\nif f.empty:\n    raise ValueError(\"WeaponFired 清洗后无有效时间戳的非武器开火记录（Fail-Closed）\")\n\nraw_fside = C(f, \"FiringUnitSide\", \"\").fillna(\"\").astype(str).str.strip()\nmapped_fside = f[\"_fuid_l\"].map(unit_side_map).fillna(\"\").astype(str).str.strip()\nf[\"_side\"] = np.where(raw_fside != \"\", raw_fside, np.where(mapped_fside != \"\", mapped_fside, \"未知\"))\nf[\"_side_norm\"] = f[\"_side\"].map(_norm_side)\nf[\"_cid_l\"] = f[\"TargetContactID\"].fillna(\"\").astype(str).str.strip().str.lower()\n\npid_flags = []\nfor f_t, f_ns, cid_l in zip(f[\"_t\"], f[\"_side_norm\"], f[\"_cid_l\"]):\n    if not cid_l:\n        pid_flags.append(False)\n        continue\n    t_pid = earliest_by_side_cid.get((f_ns, cid_l))\n    if t_pid is None:\n        t_pid = earliest_global_cid.get(cid_l)\n    pid_flags.append(bool(t_pid is not None and t_pid <= f_t))\n\nf[\"_pid_ok\"] = pid_flags\n\nrows = []\nfor side_v, g in f.groupby(\"_side\", sort=False):\n    total_cnt = int(len(g))\n    pid_cnt = int(g[\"_pid_ok\"].sum())\n    rows.append(\n        {\n            \"分方\": str(side_v),\n            \"开火总次数\": total_cnt,\n            \"明确识别后开火次数\": pid_cnt,\n            \"PID开火合规率\": round(pid_cnt / total_cnt, 4) if total_cnt > 0 else 0.0,\n        }\n    )\n\noutput_df = pd.DataFrame(rows, columns=COLS)",
+          "pythonTimeoutMs": 5000,
+          "outputColumns": [
+            "分方",
+            "开火总次数",
+            "明确识别后开火次数",
+            "PID开火合规率"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_out_roe_pid_before_fire_rate",
+        "type": "result_output",
+        "title": "指标输出：开火前明确识别（PID）合规率",
+        "description": "输出计算结果 [PID开火合规率] 至指标图与 ROE 合规评估体系",
+        "x": 860,
+        "y": 150,
+        "config": {
+          "targetField": "PID开火合规率",
+          "indicatorName": "开火前明确识别（PID）合规率",
+          "indicatorUnit": "ratio",
+          "optimalDirection": "larger_is_better"
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_in_WeaponFired_to_py_pid",
+        "sourceNodeId": "node_in_roe_pid_WeaponFired",
+        "targetNodeId": "node_py_roe_pid_before_fire_rate",
+        "label": "WeaponFired 数据流"
+      },
+      {
+        "id": "edge_in_Ident_to_py_pid",
+        "sourceNodeId": "node_in_roe_pid_DetectionIdentificationChanged",
+        "targetNodeId": "node_py_roe_pid_before_fire_rate",
+        "label": "DetectionIdentificationChanged 数据流"
+      },
+      {
+        "id": "edge_py_to_out_pid",
+        "sourceNodeId": "node_py_roe_pid_before_fire_rate",
+        "targetNodeId": "node_out_roe_pid_before_fire_rate",
+        "label": "规范计算结果 [PID开火合规率]"
+      }
+    ],
+    "dataset": null,
+    "updatedAt": "2026-11-28T00:50:00.000Z",
+    "f1FieldContract": {
+      "csvTables": [
+        "WeaponFired",
+        "DetectionIdentificationChanged"
+      ],
+      "csvColumns": [
+        "Time",
+        "FiringUnitID",
+        "FiringUnitType",
+        "FiringUnitSide",
+        "WeaponID",
+        "TargetContactID",
+        "TargetContactActualUnitID",
+        "ContactID",
+        "ContactName",
+        "IdentificationStatus",
+        "SensorPlatformID"
+      ],
+      "defaultParams": {
+        "requireExactClass": false
+      },
+      "unit": "ratio",
+      "optimalDirection": "larger_is_better",
+      "discrepancyNotes": [
+        "与画布算法编排节点深度同步：接入 WeaponFired 与 DetectionIdentificationChanged 底表，校验开火前目标明确识别并输出 PID开火合规率。"
+      ]
+    }
+  },
+  "cost.fuel_reserve_min_ratio": {
+    "operatorId": "cost.fuel_reserve_min_ratio",
+    "pipelineTitle": "作战单元最低剩油比与油料安全状态",
+    "nodes": [
+      {
+        "id": "node_in_cost_fuel_FuelConsumed",
+        "type": "data_input",
+        "title": "数据输入：FuelConsumed",
+        "description": "从 FuelConsumed.csv 提取作战平台油料消耗时序与分方信息",
+        "x": 120,
+        "y": 120,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "FuelConsumed",
+          "selectedColumns": [
+            "Time",
+            "UnitID",
+            "UnitName",
+            "UnitClass",
+            "UnitSide",
+            "FuelQuantity",
+            "FuelType",
+            "MiscInfo"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_py_cost_fuel_reserve_min_ratio",
+        "type": "python_script",
+        "title": "Python 算法内核：作战单元最低剩油比与油料安全状态",
+        "description": "过滤武器实体，统计各非武器作战平台初始油量、最低剩余油量与最低剩油比，并按 bingoFuelRatio 判定油料安全状态",
+        "x": 480,
+        "y": 120,
+        "config": {
+          "pythonScriptCode": "import re\nimport pandas as pd\nimport numpy as np\n\nfuel = T(\"FuelConsumed\")\nunits = T(\"UnitCreated\")\n\nCOLS = [\n    \"分方\",\n    \"单元ID\",\n    \"单元名\",\n    \"初始油量\",\n    \"最低剩余油量\",\n    \"最低剩油比\",\n    \"油料安全状态\",\n]\n\nbingo_ratio = float(params.get(\"bingoFuelRatio\", 0.2))\nWEAPON_TYPES = {\"武器\", \"weapon\", \"weapons\", \"missile\", \"munitions\", \"torpedo\", \"bomb\"}\n\ndef _is_weapon(val):\n    if pd.isna(val):\n        return False\n    return str(val).strip().lower() in WEAPON_TYPES\n\ndef _extract_misc_init_fuel(series):\n    for raw in series:\n        if pd.isna(raw):\n            continue\n        m = re.search(r\"(?:initialfuel|maxfuel|totalfuel)\\s*[:=]\\s*([0-9]+(?:\\.[0-9]+)?)\", str(raw), re.IGNORECASE)\n        if m:\n            v = float(m.group(1))\n            if v > 0:\n                return v\n    return None\n\nif fuel.empty:\n    raise ValueError(\"FuelConsumed 表为空，无法计算最低剩油比（Fail-Closed）\")\nif \"UnitID\" not in fuel.columns:\n    raise ValueError(\"FuelConsumed 缺少必需列 UnitID（Fail-Closed）\")\n\nrem_col = None\nfor cand in (\"FuelRemaining\", \"RemainingFuel\"):\n    if cand in fuel.columns:\n        rem_col = cand\n        break\nif rem_col is None and \"FuelQuantity\" not in fuel.columns:\n    raise ValueError(\"FuelConsumed 缺少必需油量列 FuelQuantity / FuelRemaining（Fail-Closed）\")\n\n# 构造单元元信息与武器剔除映射\nunit_type_map = {}\nunit_name_map = {}\nunit_side_map = {}\nunit_init_fuel_map = {}\nif not units.empty and \"UnitID\" in units.columns:\n    u_dedup = units.dropna(subset=[\"UnitID\"]).copy()\n    u_dedup[\"_uid_l\"] = u_dedup[\"UnitID\"].astype(str).str.strip().str.lower()\n    u_dedup = u_dedup.drop_duplicates(\"_uid_l\")\n    if \"UnitType\" in u_dedup.columns:\n        unit_type_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitType\"]))\n    if \"UnitName\" in u_dedup.columns:\n        unit_name_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitName\"].fillna(u_dedup[\"UnitID\"]).astype(str)))\n    us_col = \"UnitSide\" if \"UnitSide\" in u_dedup.columns else (\"Side\" if \"Side\" in u_dedup.columns else None)\n    if us_col:\n        unit_side_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[us_col].fillna(\"\").astype(str)))\n    for ic in (\"InitialFuel\", \"MaxFuel\", \"TotalFuel\"):\n        if ic in u_dedup.columns:\n            vals = pd.to_numeric(u_dedup[ic], errors=\"coerce\")\n            for k, v in zip(u_dedup[\"_uid_l\"], vals):\n                if pd.notna(v) and float(v) > 0 and k not in unit_init_fuel_map:\n                    unit_init_fuel_map[k] = float(v)\n\ndf = fuel.dropna(subset=[\"UnitID\"]).copy()\ndf[\"_uid_l\"] = df[\"UnitID\"].astype(str).str.strip().str.lower()\n\n# 显式剔除武器实体（UnitType == \"武器\" / \"Weapon\"）\nif \"UnitType\" in df.columns:\n    df = df[~df[\"UnitType\"].map(_is_weapon)].copy()\nif unit_type_map:\n    df = df[~df[\"_uid_l\"].map(lambda k: _is_weapon(unit_type_map.get(k)))].copy()\n\nif df.empty:\n    raise ValueError(\"剔除武器实体后 FuelConsumed 无有效作战平台记录（Fail-Closed）\")\n\ndf[\"_ord\"] = np.arange(len(df))\nif \"Time\" in df.columns:\n    df[\"_t\"] = parse_f1_time(df[\"Time\"])\n    df = df.sort_values([\"_uid_l\", \"_t\", \"_ord\"], kind=\"mergesort\")\nelse:\n    df = df.sort_values([\"_uid_l\", \"_ord\"], kind=\"mergesort\")\n\ninit_col = None\nfor cand in (\"InitialFuel\", \"MaxFuel\", \"TotalFuel\"):\n    if cand in df.columns:\n        init_col = cand\n        break\n\nrows = []\nfor uid_l, g in df.groupby(\"_uid_l\", sort=False):\n    disp_id = str(g[\"UnitID\"].iloc[0])\n    u_name = unit_name_map.get(uid_l, \"\")\n    if not u_name and \"UnitName\" in g.columns:\n        nn = g[\"UnitName\"].dropna()\n        if not nn.empty:\n            u_name = str(nn.iloc[0])\n    if not u_name:\n        u_name = disp_id\n\n    u_side = \"\"\n    if \"UnitSide\" in g.columns:\n        ns = g[\"UnitSide\"].dropna().astype(str).str.strip()\n        ns = ns[ns != \"\"]\n        if not ns.empty:\n            u_side = str(ns.iloc[0])\n    if not u_side:\n        u_side = unit_side_map.get(uid_l, \"\")\n    if not u_side:\n        u_side = \"未知\"\n\n    explicit_init = None\n    if init_col is not None:\n        iv = pd.to_numeric(g[init_col], errors=\"coerce\").dropna()\n        iv = iv[iv > 0]\n        if not iv.empty:\n            explicit_init = float(iv.max())\n    if explicit_init is None and uid_l in unit_init_fuel_map:\n        explicit_init = unit_init_fuel_map[uid_l]\n    if explicit_init is None and \"MiscInfo\" in g.columns:\n        explicit_init = _extract_misc_init_fuel(g[\"MiscInfo\"])\n\n    if rem_col is not None:\n        rem_ser = pd.to_numeric(g[rem_col], errors=\"coerce\").dropna()\n        if rem_ser.empty:\n            continue\n        init_fuel = explicit_init if explicit_init is not None else max(float(rem_ser.iloc[0]), float(rem_ser.max()))\n        min_rem = max(0.0, float(rem_ser.min()))\n    else:\n        q_ser = pd.to_numeric(g[\"FuelQuantity\"], errors=\"coerce\").dropna()\n        if q_ser.empty:\n            continue\n        if explicit_init is not None:\n            # F1 原生 FuelConsumed.FuelQuantity 为增量消耗；若序列为严格递减大额余量快照则自适应识别\n            total_q = float(q_ser.clip(lower=0.0).sum())\n            is_rem_snapshot = (\n                len(q_ser) >= 2\n                and float(q_ser.iloc[0]) <= explicit_init * 1.001\n                and float(q_ser.iloc[0]) >= explicit_init * 0.5\n                and float(q_ser.iloc[0]) > float(q_ser.iloc[-1])\n                and total_q > explicit_init * 1.1\n            )\n            init_fuel = explicit_init\n            if is_rem_snapshot:\n                min_rem = max(0.0, float(q_ser.min()))\n            else:\n                min_rem = max(0.0, explicit_init - total_q)\n        else:\n            # 仅含 FuelQuantity 时间序列时，以首条/峰值油量为基准计算最低剩余油量\n            init_fuel = max(float(q_ser.iloc[0]), float(q_ser.max()))\n            min_rem = max(0.0, float(q_ser.min()))\n\n    if init_fuel <= 0.0:\n        continue\n\n    min_ratio = round(max(0.0, min(1.0, min_rem / init_fuel)), 4)\n    if min_ratio >= bingo_ratio:\n        fuel_status = \"安全\"\n    elif min_ratio > 0.0 and min_ratio >= bingo_ratio * 0.5:\n        fuel_status = \"低油告警\"\n    else:\n        fuel_status = \"油料危急\"\n\n    rows.append(\n        {\n            \"分方\": u_side,\n            \"单元ID\": disp_id,\n            \"单元名\": u_name,\n            \"初始油量\": round(float(init_fuel), 2),\n            \"最低剩余油量\": round(float(min_rem), 2),\n            \"最低剩油比\": float(min_ratio),\n            \"油料安全状态\": fuel_status,\n        }\n    )\n\nif not rows:\n    raise ValueError(\"FuelConsumed 中无有效正油量记录（Fail-Closed）\")\n\noutput_df = pd.DataFrame(rows, columns=COLS)",
+          "pythonTimeoutMs": 5000,
+          "outputColumns": [
+            "分方",
+            "单元ID",
+            "单元名",
+            "初始油量",
+            "最低剩余油量",
+            "最低剩油比",
+            "油料安全状态"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_out_cost_fuel_reserve_min_ratio",
+        "type": "result_output",
+        "title": "指标输出：作战单元最低剩油比与油料安全状态",
+        "description": "输出计算结果 [最低剩油比] 至指标图与效费保障体系",
+        "x": 860,
+        "y": 120,
+        "config": {
+          "targetField": "最低剩油比",
+          "indicatorName": "作战单元最低剩油比与油料安全状态",
+          "indicatorUnit": "ratio",
+          "optimalDirection": "larger_is_better"
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_in_FuelConsumed_to_py_fuel",
+        "sourceNodeId": "node_in_cost_fuel_FuelConsumed",
+        "targetNodeId": "node_py_cost_fuel_reserve_min_ratio",
+        "label": "FuelConsumed 数据流"
+      },
+      {
+        "id": "edge_py_to_out_fuel",
+        "sourceNodeId": "node_py_cost_fuel_reserve_min_ratio",
+        "targetNodeId": "node_out_cost_fuel_reserve_min_ratio",
+        "label": "规范计算结果 [最低剩油比]"
+      }
+    ],
+    "dataset": null,
+    "updatedAt": "2026-11-28T00:50:00.000Z",
+    "f1FieldContract": {
+      "csvTables": [
+        "FuelConsumed"
+      ],
+      "csvColumns": [
+        "Time",
+        "UnitID",
+        "UnitName",
+        "UnitClass",
+        "UnitSide",
+        "FuelQuantity",
+        "FuelType",
+        "MiscInfo"
+      ],
+      "defaultParams": {
+        "bingoFuelRatio": 0.2
+      },
+      "unit": "ratio",
+      "optimalDirection": "larger_is_better",
+      "discrepancyNotes": [
+        "与画布算法编排节点深度同步：接入 FuelConsumed 底表，剔除武器实体并输出 最低剩油比。"
+      ]
+    }
+  },
+  "cost.monetary_exchange_ratio": {
+    "operatorId": "cost.monetary_exchange_ratio",
+    "pipelineTitle": "经济交换比（平台战损与弹药消耗成本）",
+    "nodes": [
+      {
+        "id": "node_in_cost_monetary_Losses",
+        "type": "data_input",
+        "title": "数据输入：Losses",
+        "description": "从 Losses.csv 提取非武器平台战损列表及所属分方/型号",
+        "x": 120,
+        "y": 80,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "Losses",
+          "selectedColumns": [
+            "Time",
+            "SubjectID",
+            "DBID",
+            "SubjectName",
+            "Side",
+            "Type",
+            "Class"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_in_cost_monetary_WeaponFired",
+        "type": "data_input",
+        "title": "数据输入：WeaponFired",
+        "description": "从 WeaponFired.csv 提取弹药消耗记录与发射方分方",
+        "x": 120,
+        "y": 220,
+        "config": {
+          "sourceType": "csv",
+          "csvTable": "WeaponFired",
+          "selectedColumns": [
+            "Time",
+            "FiringUnitID",
+            "FiringUnitSide",
+            "WeaponID",
+            "WeaponDBID",
+            "WeaponName",
+            "WeaponType",
+            "WeaponClass"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_py_cost_monetary_exchange_ratio",
+        "type": "python_script",
+        "title": "Python 算法内核：经济交换比（平台战损与弹药消耗成本）",
+        "description": "剔除武器实体误算战损，结合单价表汇总平台损失价值、弹药消耗价值与敌方损失价值，计算各分方经济交换比",
+        "x": 480,
+        "y": 150,
+        "config": {
+          "pythonScriptCode": "import json\nimport re\nimport pandas as pd\nimport numpy as np\n\nlosses = T(\"Losses\")\nfired = T(\"WeaponFired\")\nunits = T(\"UnitCreated\")\nsides_df = T(\"SideCreated\")\n\nCOLS = [\n    \"分方\",\n    \"平台损失价值\",\n    \"弹药消耗价值\",\n    \"总作战消耗\",\n    \"敌方损失价值\",\n    \"经济交换比\",\n]\n\ndefault_platform_cost = float(params.get(\"defaultPlatformCost\", 50))\ndefault_munition_cost = float(params.get(\"defaultMunitionCost\", 1.5))\nraw_price_json = params.get(\"unitPriceTableJson\", \"{}\")\n\nWEAPON_TYPES = {\"武器\", \"weapon\", \"weapons\", \"missile\", \"munitions\", \"torpedo\", \"bomb\", \"guidedweapon\", \"unguidedweapon\"}\n\ndef _is_weapon(val):\n    if pd.isna(val):\n        return False\n    return str(val).strip().lower() in WEAPON_TYPES\n\ndef _norm_side(val):\n    if pd.isna(val):\n        return \"\"\n    s = str(val).strip().lower()\n    if s in (\"红方\", \"red\", \"red side\", \"红\"):\n        return \"red\"\n    if s in (\"蓝方\", \"blue\", \"blue side\", \"蓝\"):\n        return \"blue\"\n    if s in (\"绿方\", \"green\", \"green side\", \"绿\"):\n        return \"green\"\n    return s\n\ndef _strip_serial(name):\n    if pd.isna(name):\n        return \"\"\n    return re.sub(r\"\\s+#\\d+$\", \"\", str(name).strip())\n\n# 解析自定义单价映射表（大小写不敏感索引）\nprice_map_exact = {}\nprice_map_lower = {}\nparsed_prices = None\nif isinstance(raw_price_json, dict):\n    parsed_prices = raw_price_json\nelif isinstance(raw_price_json, str) and raw_price_json.strip():\n    try:\n        candidate = json.loads(raw_price_json)\n        if isinstance(candidate, dict):\n            parsed_prices = candidate\n    except Exception:\n        parsed_prices = {}\n\nif isinstance(parsed_prices, dict):\n    for pk, pv in parsed_prices.items():\n        try:\n            num_v = float(pv)\n        except (TypeError, ValueError):\n            continue\n        k_str = str(pk).strip()\n        if k_str:\n            price_map_exact[k_str] = num_v\n            price_map_lower[k_str.lower()] = num_v\n\ndef _lookup_price(candidates, fallback_val):\n    for c in candidates:\n        if c is None or (isinstance(c, float) and np.isnan(c)):\n            continue\n        s = str(c).strip()\n        if not s:\n            continue\n        if s in price_map_exact:\n            return price_map_exact[s]\n        sl = s.lower()\n        if sl in price_map_lower:\n            return price_map_lower[sl]\n    return fallback_val\n\nif losses.empty and fired.empty:\n    raise ValueError(\"Losses 与 WeaponFired 均为空，无法计算经济交换比（Fail-Closed）\")\n\n# 解析可选 UnitCreated 信息\nunit_type_map = {}\nunit_class_map = {}\nunit_dbid_map = {}\nunit_side_map = {}\nif not units.empty and \"UnitID\" in units.columns:\n    u_dedup = units.dropna(subset=[\"UnitID\"]).copy()\n    u_dedup[\"_uid_l\"] = u_dedup[\"UnitID\"].astype(str).str.strip().str.lower()\n    u_dedup = u_dedup.drop_duplicates(\"_uid_l\")\n    if \"UnitType\" in u_dedup.columns:\n        unit_type_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitType\"]))\n    if \"UnitClass\" in u_dedup.columns:\n        unit_class_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitClass\"].fillna(\"\").astype(str)))\n    if \"UnitDBID\" in u_dedup.columns:\n        unit_dbid_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[\"UnitDBID\"].fillna(\"\").astype(str)))\n    us_col = \"UnitSide\" if \"UnitSide\" in u_dedup.columns else (\"Side\" if \"Side\" in u_dedup.columns else None)\n    if us_col:\n        unit_side_map = dict(zip(u_dedup[\"_uid_l\"], u_dedup[us_col].fillna(\"\").astype(str)))\n\n# 收集活跃阵营（保留展示名称）\nall_sides = []\nseen_norm = set()\n\ndef _register_side(raw_val):\n    if pd.isna(raw_val):\n        return\n    s = str(raw_val).strip()\n    if not s or s.lower() in (\"nan\", \"none\", \"未知\", \"unknown\"):\n        return\n    ns = _norm_side(s)\n    if ns and ns not in seen_norm:\n        seen_norm.add(ns)\n        all_sides.append((ns, s))\n\nif not sides_df.empty and \"SideName\" in sides_df.columns:\n    for v in sides_df[\"SideName\"].dropna().tolist():\n        _register_side(v)\nfor v in unit_side_map.values():\n    _register_side(v)\nif not losses.empty and \"Side\" in losses.columns:\n    for v in losses[\"Side\"].dropna().tolist():\n        _register_side(v)\nif not fired.empty and \"FiringUnitSide\" in fired.columns:\n    for v in fired[\"FiringUnitSide\"].dropna().tolist():\n        _register_side(v)\n\nif not all_sides:\n    raise ValueError(\"无法识别任何有效作战分方，无法计算经济交换比（Fail-Closed）\")\n\nplatform_loss_by_side = {ns: 0.0 for ns, _ in all_sides}\nmunition_cost_by_side = {ns: 0.0 for ns, _ in all_sides}\n\n# 1. 核算各分方平台损失价值（严格剔除武器实体）\nif not losses.empty:\n    l_df = losses.copy()\n    if \"Time\" in l_df.columns:\n        l_df[\"_t\"] = parse_f1_time(l_df[\"Time\"])\n    if \"SubjectID\" in l_df.columns:\n        l_df[\"_sid_l\"] = l_df[\"SubjectID\"].fillna(\"\").astype(str).str.strip().str.lower()\n        non_empty_id = l_df[\"_sid_l\"] != \"\"\n        if bool(non_empty_id.any()):\n            l_with_id = l_df[non_empty_id].drop_duplicates(\"_sid_l\", keep=\"first\")\n            l_no_id = l_df[~non_empty_id]\n            l_df = pd.concat([l_with_id, l_no_id], ignore_index=True)\n    else:\n        l_df[\"_sid_l\"] = \"\"\n\n    if \"Type\" in l_df.columns:\n        l_df = l_df[~l_df[\"Type\"].map(_is_weapon)].copy()\n    if unit_type_map:\n        l_df = l_df[~l_df[\"_sid_l\"].map(lambda k: _is_weapon(unit_type_map.get(k)))].copy()\n\n    for _, row in l_df.iterrows():\n        sid_l = str(row[\"_sid_l\"])\n        raw_s = str(row[\"Side\"]).strip() if \"Side\" in l_df.columns and pd.notna(row[\"Side\"]) else \"\"\n        if not raw_s and sid_l in unit_side_map:\n            raw_s = unit_side_map[sid_l]\n        ns = _norm_side(raw_s)\n        if not ns:\n            continue\n        if ns not in platform_loss_by_side:\n            _register_side(raw_s)\n            platform_loss_by_side[ns] = 0.0\n            munition_cost_by_side[ns] = 0.0\n        cands = [\n            row[\"DBID\"] if \"DBID\" in l_df.columns else None,\n            unit_dbid_map.get(sid_l),\n            row[\"Class\"] if \"Class\" in l_df.columns else None,\n            unit_class_map.get(sid_l),\n            row[\"SubjectName\"] if \"SubjectName\" in l_df.columns else None,\n            row[\"Type\"] if \"Type\" in l_df.columns else None,\n        ]\n        platform_loss_by_side[ns] += _lookup_price(cands, default_platform_cost)\n\n# 2. 核算各分方弹药消耗价值（按 WeaponID 去重，剔除重复事件行）\nif not fired.empty:\n    f_df = fired.copy()\n    if \"Time\" in f_df.columns:\n        f_df[\"_t\"] = parse_f1_time(f_df[\"Time\"])\n    if \"WeaponID\" in f_df.columns:\n        f_df[\"_wid_l\"] = f_df[\"WeaponID\"].fillna(\"\").astype(str).str.strip().str.lower()\n        non_empty_wid = f_df[\"_wid_l\"] != \"\"\n        if bool(non_empty_wid.any()):\n            f_with_wid = f_df[non_empty_wid].drop_duplicates(\"_wid_l\", keep=\"first\")\n            f_no_wid = f_df[~non_empty_wid]\n            f_df = pd.concat([f_with_wid, f_no_wid], ignore_index=True)\n\n    for _, row in f_df.iterrows():\n        fuid_l = str(row[\"FiringUnitID\"]).strip().lower() if \"FiringUnitID\" in f_df.columns and pd.notna(row[\"FiringUnitID\"]) else \"\"\n        raw_s = str(row[\"FiringUnitSide\"]).strip() if \"FiringUnitSide\" in f_df.columns and pd.notna(row[\"FiringUnitSide\"]) else \"\"\n        if not raw_s and fuid_l in unit_side_map:\n            raw_s = unit_side_map[fuid_l]\n        ns = _norm_side(raw_s)\n        if not ns:\n            continue\n        if ns not in munition_cost_by_side:\n            _register_side(raw_s)\n            platform_loss_by_side[ns] = 0.0\n            munition_cost_by_side[ns] = 0.0\n        w_name_clean = _strip_serial(row[\"WeaponName\"]) if \"WeaponName\" in f_df.columns else \"\"\n        w_class_clean = _strip_serial(row[\"WeaponClass\"]) if \"WeaponClass\" in f_df.columns else \"\"\n        cands = [\n            row[\"WeaponDBID\"] if \"WeaponDBID\" in f_df.columns else None,\n            w_class_clean,\n            w_name_clean,\n            row[\"WeaponType\"] if \"WeaponType\" in f_df.columns else None,\n        ]\n        munition_cost_by_side[ns] += _lookup_price(cands, default_munition_cost)\n\n# 3. 汇总输出各分方经济交换比\nrows = []\nfor ns, display_side in all_sides:\n    p_loss = float(platform_loss_by_side.get(ns, 0.0))\n    m_cost = float(munition_cost_by_side.get(ns, 0.0))\n    total_own = p_loss + m_cost\n    enemy_loss = sum(v for other_ns, v in platform_loss_by_side.items() if other_ns != ns)\n    if total_own > 0.0:\n        ratio = round(enemy_loss / total_own, 4)\n    elif enemy_loss == 0.0:\n        ratio = 0.0\n    else:\n        ratio = np.nan\n\n    rows.append(\n        {\n            \"分方\": display_side,\n            \"平台损失价值\": round(p_loss, 2),\n            \"弹药消耗价值\": round(m_cost, 2),\n            \"总作战消耗\": round(total_own, 2),\n            \"敌方损失价值\": round(enemy_loss, 2),\n            \"经济交换比\": ratio,\n        }\n    )\n\noutput_df = pd.DataFrame(rows, columns=COLS)",
+          "pythonTimeoutMs": 5000,
+          "outputColumns": [
+            "分方",
+            "平台损失价值",
+            "弹药消耗价值",
+            "总作战消耗",
+            "敌方损失价值",
+            "经济交换比"
+          ]
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      },
+      {
+        "id": "node_out_cost_monetary_exchange_ratio",
+        "type": "result_output",
+        "title": "指标输出：经济交换比（平台战损与弹药消耗成本）",
+        "description": "输出计算结果 [经济交换比] 至指标图与作战效费评估体系",
+        "x": 860,
+        "y": 150,
+        "config": {
+          "targetField": "经济交换比",
+          "indicatorName": "经济交换比（平台战损与弹药消耗成本）",
+          "indicatorUnit": "ratio",
+          "optimalDirection": "larger_is_better"
+        },
+        "runtime": {
+          "status": "idle"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "edge_in_Losses_to_py_monetary",
+        "sourceNodeId": "node_in_cost_monetary_Losses",
+        "targetNodeId": "node_py_cost_monetary_exchange_ratio",
+        "label": "Losses 数据流"
+      },
+      {
+        "id": "edge_in_WeaponFired_to_py_monetary",
+        "sourceNodeId": "node_in_cost_monetary_WeaponFired",
+        "targetNodeId": "node_py_cost_monetary_exchange_ratio",
+        "label": "WeaponFired 数据流"
+      },
+      {
+        "id": "edge_py_to_out_monetary",
+        "sourceNodeId": "node_py_cost_monetary_exchange_ratio",
+        "targetNodeId": "node_out_cost_monetary_exchange_ratio",
+        "label": "规范计算结果 [经济交换比]"
+      }
+    ],
+    "dataset": null,
+    "updatedAt": "2026-11-28T00:50:00.000Z",
+    "f1FieldContract": {
+      "csvTables": [
+        "Losses",
+        "WeaponFired"
+      ],
+      "csvColumns": [
+        "Time",
+        "SubjectID",
+        "DBID",
+        "SubjectName",
+        "Side",
+        "Type",
+        "Class",
+        "FiringUnitID",
+        "FiringUnitSide",
+        "WeaponID",
+        "WeaponDBID",
+        "WeaponName",
+        "WeaponType",
+        "WeaponClass"
+      ],
+      "defaultParams": {
+        "defaultPlatformCost": 50,
+        "defaultMunitionCost": 1.5,
+        "unitPriceTableJson": "{}"
+      },
+      "unit": "ratio",
+      "optimalDirection": "larger_is_better",
+      "discrepancyNotes": [
+        "与画布算法编排节点深度同步：接入 Losses 与 WeaponFired 底表，过滤武器平台误算战损并输出 经济交换比。"
       ]
     }
   }

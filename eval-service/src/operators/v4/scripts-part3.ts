@@ -26,7 +26,7 @@ export const V4_OPERATORS_PART3: V4OperatorScriptSpec[] = [
     layer: 'fact',
     engineKind: 'spatial',
     description:
-      '8.1 任务航路走廊空间遵从率：接入 4 张规范事件表（MissionChanged / MissionRefPointRelationChanged / MissionUnitRelationChanged / UnitPositions），剔除武器实体（UnitType=="武器"），按任务参考点构造空域多边形并以射线法 in_polygon() 判定航迹点在走廊内的比例与最小安全裕度（km）。',
+      '8.1 任务航路走廊空间遵从率：接入 4 张规范事件表（MissionChanged / MissionRefPointRelationChanged / MissionUnitRelationChanged / UnitPositions），使用 parse_f1_time() 按 Assign/Unassign 构建单装在勤时间窗切片，剔除武器实体（UnitType=="武器"），按任务参考点构造空域多边形并以射线法 in_polygon() 判定航迹点在走廊内的比例、最小安全裕度（km）与三态合规状态（合规/边沿预警/越界告警）。',
     requiredTables: [
       'MissionChanged',
       'MissionRefPointRelationChanged',
@@ -202,24 +202,80 @@ else:
             if us_col:
                 unit_side_map = dict(zip(uids, u_dedup[us_col].fillna("未知").astype(str)))
 
-        # 4. 筛选有效单元-任务指派关系（兼容 Assigned / Assign / 非 Unassign）
+        # 4. 筛选有效单元-任务指派关系与在勤时间窗（使用 parse_f1_time() 按 Assign/Unassign 切片）
+        UNASSIGN_TYPES = {"unassign", "unassigned", "remove", "removed", "delete", "deleted"}
+        TARGET_TYPES = {"strikeactiveunit", "strikecontact", "strikeundefinedtype"}
+
+        has_rel_time = (
+            not rels.empty
+            and "Time" in rels.columns
+            and bool(parse_f1_time(rels["Time"]).notna().any())
+        )
+        has_pos_time = (
+            "Time" in positions.columns
+            and bool(parse_f1_time(positions["Time"]).notna().any())
+        )
+        use_time_windows = has_rel_time and has_pos_time
+
         assigned_pairs = pd.DataFrame(columns=["MissionID", "UnitID"])
+        active_windows = {}
         if not rels.empty and {"MissionID", "UnitID"}.issubset(rels.columns):
             r = rels.dropna(subset=["MissionID", "UnitID"]).copy()
             r["MissionID"] = r["MissionID"].astype(str)
             r["UnitID"] = r["UnitID"].astype(str)
-            r = r[r["MissionID"].isin(polys.keys())]
+            r = r[r["MissionID"].isin(polys.keys())].copy()
             if "Type" in r.columns:
-                rt = r["Type"].fillna("").astype(str).str.strip().str.lower()
-                # 排除 StrikeActiveUnit（目标）和 Unassign/Remove
-                r = r[~rt.isin(["strikeactiveunit", "unassign", "unassigned", "remove", "removed", "delete"])]
-            assigned_pairs = r[["MissionID", "UnitID"]].drop_duplicates()
+                r["_rt"] = r["Type"].fillna("").astype(str).str.strip().str.lower()
+                # 排除 StrikeActiveUnit / StrikeContact 等目标关系
+                r = r[~r["_rt"].isin(TARGET_TYPES)].copy()
+            else:
+                r["_rt"] = "assigned"
+
+            if use_time_windows and not r.empty:
+                r["_t"] = parse_f1_time(r["Time"])
+                r["_ord"] = np.arange(len(r))
+                r = r.sort_values(["MissionID", "UnitID", "_t", "_ord"], kind="mergesort")
+                pair_rows = []
+                for (mid, uid), grp in r.groupby(["MissionID", "UnitID"], sort=False):
+                    intervals = []
+                    cur_start = None
+                    saw_timed_event = False
+                    saw_untimed_assign = False
+                    for ev_t, ev_rt in zip(grp["_t"], grp["_rt"]):
+                        is_unassign = ev_rt in UNASSIGN_TYPES
+                        if pd.isna(ev_t):
+                            if not is_unassign:
+                                saw_untimed_assign = True
+                            continue
+                        saw_timed_event = True
+                        if is_unassign:
+                            if cur_start is not None:
+                                intervals.append((cur_start, ev_t))
+                                cur_start = None
+                        else:
+                            if cur_start is None:
+                                cur_start = ev_t
+                    if cur_start is not None:
+                        intervals.append((cur_start, None))
+                    elif (not saw_timed_event) and saw_untimed_assign:
+                        intervals.append((None, None))
+                    if intervals:
+                        active_windows[(str(mid), str(uid))] = intervals
+                        pair_rows.append({"MissionID": str(mid), "UnitID": str(uid)})
+                if pair_rows:
+                    assigned_pairs = pd.DataFrame(pair_rows).drop_duplicates()
+            elif not r.empty:
+                # 缺少 Time 字段时优雅降级为静态指派关系
+                r_static = r[~r["_rt"].isin(UNASSIGN_TYPES)]
+                assigned_pairs = r_static[["MissionID", "UnitID"]].drop_duplicates()
 
         # 5. 清洗航迹点并严格剔除武器单元
         pos = positions.dropna(subset=["UnitID"]).copy()
         pos["UnitID"] = pos["UnitID"].astype(str)
         pos["_lon"] = pd.to_numeric(pos["UnitLongitude"], errors="coerce")
         pos["_lat"] = pd.to_numeric(pos["UnitLatitude"], errors="coerce")
+        if use_time_windows:
+            pos["_t"] = parse_f1_time(pos["Time"])
         pos = pos.dropna(subset=["_lon", "_lat"])
 
         if "UnitType" in pos.columns:
@@ -240,9 +296,11 @@ else:
                     if uid not in unit_side_map and pd.notna(uside):
                         unit_side_map[uid] = str(uside)
 
+            pos_cols = ["UnitID", "_lon", "_lat"] + (["_t"] if use_time_windows else [])
+
             # 若有明确任务-单元指派关系则按指派映射；否则按同阵营匹配多边形
             if not assigned_pairs.empty:
-                joined = pos[["UnitID", "_lon", "_lat"]].merge(assigned_pairs, on="UnitID", how="inner")
+                joined = pos[pos_cols].merge(assigned_pairs, on="UnitID", how="inner")
             else:
                 # 兜底：同阵营单元对同阵营任务多边形求最佳走廊归属
                 fallback_rows = []
@@ -253,11 +311,11 @@ else:
                         if mside == "未知" or uside == "未知" or mside.strip().lower() == uside.strip().lower():
                             fallback_rows.append({"MissionID": mid, "UnitID": uid})
                 if fallback_rows:
-                    joined = pos[["UnitID", "_lon", "_lat"]].merge(
+                    joined = pos[pos_cols].merge(
                         pd.DataFrame(fallback_rows).drop_duplicates(), on="UnitID", how="inner"
                     )
                 else:
-                    joined = pd.DataFrame(columns=["UnitID", "_lon", "_lat", "MissionID"])
+                    joined = pd.DataFrame(columns=pos_cols + ["MissionID"])
 
             if joined.empty:
                 output_df = pd.DataFrame(columns=COLS)
@@ -267,12 +325,28 @@ else:
                     poly = polys.get(str(mid))
                     if not poly:
                         continue
-                    total_pts = int(len(g))
+                    g_eff = g
+                    if use_time_windows and (str(mid), str(uid)) in active_windows:
+                        intervals = active_windows[(str(mid), str(uid))]
+                        t_ser = g["_t"]
+                        in_win = pd.Series(False, index=g.index)
+                        for t_start, t_end in intervals:
+                            if t_start is None and t_end is None:
+                                in_win = pd.Series(True, index=g.index)
+                                break
+                            cond = t_ser.notna()
+                            if t_start is not None:
+                                cond = cond & (t_ser >= t_start)
+                            if t_end is not None:
+                                cond = cond & (t_ser <= t_end)
+                            in_win = in_win | cond
+                        g_eff = g.loc[in_win]
+                    total_pts = int(len(g_eff))
                     if total_pts == 0:
                         continue
                     inside_pts = 0
                     min_margin = 1e18
-                    for lon_v, lat_v in zip(g["_lon"], g["_lat"]):
+                    for lon_v, lat_v in zip(g_eff["_lon"], g_eff["_lat"]):
                         ok = bool(in_polygon(float(lon_v), float(lat_v), poly))
                         if ok:
                             inside_pts += 1
@@ -284,7 +358,12 @@ else:
                     mside = side_by_mid.get(str(mid), "未知")
                     if mside == "未知" or not mside:
                         mside = unit_side_map.get(str(uid), "未知")
-                    status_str = "合规" if (rate >= min_compliance_rate and margin_val >= -1e-6) else "越界告警"
+                    if rate >= min_compliance_rate and margin_val >= min_safe_margin_km:
+                        status_str = "合规"
+                    elif rate >= min_compliance_rate and margin_val >= 0.0:
+                        status_str = "边沿预警"
+                    else:
+                        status_str = "越界告警"
                     rows.append(
                         {
                             "分方": str(mside),

@@ -139,6 +139,9 @@
      npm --prefix eval-service run build:ui
      ```
    - 确保 Vite 打包产物正常输出至 `dist-ui/`，无任何 TypeScript 类型阻断。
+4. **文档同步更新铁律（每次改完代码必做）**：
+   - 每次完成功能开发、缺陷修复或架构重构并通过验证后，**必须同步在 [`eval-service/MILESTONE-LOG.md`](file:///d:/project/F1-AI-demo-lua-structure-tools/eval-service/MILESTONE-LOG.md) 追加更新记录**（包含完成时间、实现范围/改动文件、实测验证命令与通过数据）。
+   - 若涉及目录结构、启动方式、核心 API 或架构契约变更，必须同步更新 [`eval-service/README.md`](file:///d:/project/F1-AI-demo-lua-structure-tools/eval-service/README.md) 或 `eval-service/docs/` 下对应设计文档。
 
 ---
 

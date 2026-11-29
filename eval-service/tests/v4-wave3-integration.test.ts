@@ -40,11 +40,11 @@ describe('Wave 3 Milestone Acceptance: Full 8-Chapter Plan A Three-Library Integ
     assert.strictEqual(validation.errors.length, 0);
 
     // 验证一库分流与 5 个原生组件注册
-    assert.strictEqual(ALL_V4_OPERATOR_SCRIPTS.length, 42);
-    assert.strictEqual(V4_FACT_OPERATORS.length, 30, '一库应精确导出 30 个 layer=fact 事实算子');
+    assert.strictEqual(ALL_V4_OPERATOR_SCRIPTS.length, 47);
+    assert.strictEqual(V4_FACT_OPERATORS.length, 35, '一库应精确导出 35 个 layer=fact 事实算子');
     assert.strictEqual(V4_BUILTIN_COMPONENTS.length, 5, '一库应导出 5 个原生画布组件');
     const factSummaries = listV4OperatorSummaries({ layer: 'fact' });
-    assert.strictEqual(factSummaries.length, 30);
+    assert.strictEqual(factSummaries.length, 35);
     assert.ok(
       factSummaries.every(
         (s) => s.layer === 'fact' && (s.engineKind === 'python_script' || s.engineKind === 'spatial'),
@@ -56,10 +56,10 @@ describe('Wave 3 Milestone Acceptance: Full 8-Chapter Plan A Three-Library Integ
     const l1Nodes = mgDef.nodes.filter((n) => n.metricConfig?.mode === 'from_metric_agg');
     const l2Nodes = mgDef.nodes.filter((n) => n.metricConfig?.mode === 'from_metric_formula');
 
-    assert.strictEqual(l0Nodes.length, 20, 'L0 必须包含 20 个基础事实节点');
+    assert.strictEqual(l0Nodes.length, 27, 'L0 必须包含 27 个基础事实节点');
     assert.strictEqual(l1Nodes.length, 8, 'L1 必须包含 8 个多维分组聚合节点');
     assert.strictEqual(l2Nodes.length, 3, 'L2 必须包含 3 个自定义衍生公式节点');
-    assert.strictEqual(mgDef.nodes.length, 31, 'mg_v4_metrics_guide_full 必须包含 31 个客观指标节点');
+    assert.strictEqual(mgDef.nodes.length, 38, 'mg_v4_metrics_guide_full 必须包含 38 个客观指标节点');
     assert.strictEqual(mgDef.edges.length, 14, 'mg_v4_metrics_guide_full 必须包含 14 条计算依赖边');
 
     for (const node of l0Nodes) {
@@ -323,7 +323,7 @@ describe('Wave 3 Milestone Acceptance: Full 8-Chapter Plan A Three-Library Integ
     const mgRes = await evaluateMetricGraph(mgDef, mockOperatorInputs, {
       runId: 'test-wave3-plan-a-e2e',
     });
-    assert.strictEqual(mgRes.topologicalOrder.length, 31);
+    assert.strictEqual(mgRes.topologicalOrder.length, 38);
 
     // 验证 L1 分组聚合
     const strikeMetric = mgRes.nodeResults['mn_strike_composite'];

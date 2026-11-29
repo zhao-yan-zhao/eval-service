@@ -10,7 +10,8 @@
     "dev:ui": "vite --host 127.0.0.1 --port 5280",
     "build:ui": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/**/*.test.ts"
+    "test": "tsx --test tests/**/*.test.ts",
+    "db:vacuum-legacy": "tsx src/adapters/legacy-migrator.ts"
   },
   "engines": {
     "node": ">=22"
