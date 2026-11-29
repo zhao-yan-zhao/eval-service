@@ -139,7 +139,13 @@ export function GlobalSettingsModal({
       setDataSources(res.dataSources);
       setServerActiveSourceId(res.activeSourceId);
       await onActivated(res.runId, res.activeSourceId);
-      setMsg({ kind: 'ok', text: `已将默认测试数据切换为 [${sourceId}] (Run: ${res.runId})` });
+      setMsg({
+        kind: 'ok',
+        text:
+          res.isMonteCarlo && res.importedRunCount
+            ? `已识别 ${res.importedRunCount} 局蒙特卡洛推演并默认激活 MC #1（Run: ${res.runId}）；如需全量轨迹入库可点击「SQLite 全量入库」`
+            : `已将默认测试数据切换为 [${sourceId}] (Run: ${res.runId})`,
+      });
     } catch (e) {
       setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -196,7 +202,13 @@ export function GlobalSettingsModal({
       setNewPath('');
       setNewName('');
       setProbe(null);
-      setMsg({ kind: 'ok', text: `已注册并设为当前测试数据「${name}」` });
+      setMsg({
+        kind: 'ok',
+        text:
+          res.isMonteCarlo && res.importedRunCount
+            ? `已注册并识别 ${res.importedRunCount} 局蒙特卡洛推演「${name}」，默认激活 MC #1（Run: ${res.runId}）；如需全量轨迹入库可点击「SQLite 全量入库」`
+            : `已注册并设为当前测试数据「${name}」`,
+      });
     } catch (err) {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {

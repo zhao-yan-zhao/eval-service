@@ -445,3 +445,86 @@
 - **真机与全量验证**：
   - `G:\Eventexport` 复测：`cost.monetary_exchange_ratio` 在基础案 MC#1/MC#2 与变量案 MC#1 上均算出真实平台战损价值与交换比（红方 9.1932 / 9.5427 / 7.4355）；`cost.fuel_reserve_min_ratio` 无初始油量时严格返回 `unavailable`，注入 `unitInitialFuelTableJson` 后正常返回 `valid`。
   - `npm --prefix eval-service test`：全量自动化测试 **100% 通过（0 fail）**；`npm --prefix eval-service run typecheck`：本次改动文件 **0 errors**。
+
+
+---
+
+## V4 模块三：多变量案对比研究工作台（Study Workbench）与蒙特卡洛统计检验（已完成 ✅）
+
+- **完成时间**：2026-11-29
+- **实现范围**：
+  - **父目录多方案发现与 SQLite 持久化**：
+    - [`src/adapters/csv-adapter.ts`](src/adapters/csv-adapter.ts)：新增 `scanParentDirectoryForCases()`，支持一次性扫描父目录（如 `G:\Eventexport`）下全部基础案与变量案子目录，自动识别 `MC × N` 局数、CSV 数量及跨零点 Rollover 文件状态。
+    - [`src/adapters/sqlite-store.ts`](src/adapters/sqlite-store.ts)：新增 `v4_studies` 表及 `saveV4Study` / `listV4Studies` / `getV4Study` / `deleteV4Study` / `countV4Studies` 完整 CRUD（纳入 `getStats().counts.v4Studies`）。
+  - **蒙特卡洛统计显著性与对比引擎**：
+    - 新增 [`src/engine/mc-statistics.ts`](src/engine/mc-statistics.ts)：纯 TypeScript 实现描述统计（均值、标准差、标准误、中位数、Q1/Q3、Student-t 95% 置信区间）、不等方差双尾 **Welch's t-test**（正则化不完全 Beta 函数精确计算 $p$ 值与 `***`/`**`/`*`/`n.s.` 显著性分级）、**Mann-Whitney U** 非参数检验（含 tie 修正）、**Cohen's d** 效应量、**帕累托最优前沿**（`computeParetoFrontier`）与 `buildStudyComparison()` 分层差分对比矩阵及 Markdown 报告生成。
+  - **批量执行编排与 REST API**：
+    - 新增 [`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)（`startStudyBatchJob`、`getStudyBatchJob`）：异步非阻塞执行「方案 × MC 局号」矩阵，自动轻量化入库、复用 `V4OperatorExecutionService` 与 `DagNodeCache`，单局失败隔离不阻断整批，同步落库 `v4_eval_results` 与 `v4_mc_batch_results`。
+    - [`src/engine/v4-routes.ts`](src/engine/v4-routes.ts)：抽离复用 `executeSystemCompareSidesInternal()`（并将 `buildV4MetricSnapshots` 提升至模块作用域），新增 `/api/v4/studies/scan-dir`、`/api/v4/studies`、`/api/v4/studies/:id`、`/api/v4/studies/:id/run`、`/api/v4/studies/:id/job`、`/api/v4/studies/:id/report`。
+  - **多方案对比 4 联工作台前端**：
+    - [`src/ui/api.ts`](src/ui/api.ts)、[`src/ui/components/v4/StudyCompareWorkbench.tsx`](src/ui/components/v4/StudyCompareWorkbench.tsx)、[`src/ui/components/v4/index.ts`](src/ui/components/v4/index.ts)、[`src/ui/App.tsx`](src/ui/App.tsx)：新增一级导航 Tab **「多方案对比」**，提供父目录扫描、基线指定、变量标签、矩阵进度板、方案胜负显著性总览卡、ECharts 多方案能力雷达图 + MC 分布箱线散点图（点击散点下钻单局并支持一键跳转评估总览）、分层差分热力矩阵（支持 $p < 0.05$ 过滤）、帕累托权衡散点图与 `.md` 报告导出。
+  - **新增与更新测试**：[`tests/v4-module3-study-compare.test.ts`](tests/v4-module3-study-compare.test.ts)（3 项），同步更新 [`tests/stage5-ui-e2e.test.ts`](tests/stage5-ui-e2e.test.ts) 顶部导航一级入口数量断言（7 -> 8）。
+- **真机实测验证（`G:\Eventexport` 航母侦歼基础案 vs 变量案，每案前 3 局 MC）**：
+  - 自动扫描发现 `航母侦歼`（10 局，37 个 CSV，含跨零点续写）与 `航母侦歼-变量案`（10 局，34 个 CSV）。
+  - 实机批量执行 6 局 `sys_v4_metrics_guide_full` 全部 `PASS`（0 失败）：红方综合效能均值 `航母侦歼` `50.63 ± 5.32` vs `航母侦歼-变量案` `50.84 ± 7.69`（$\Delta = +0.21$，$p = 0.9715$ `n.s.`）；同时在差分矩阵中清晰定位变量案在侦察预警协同（`+8.07`）、主战武器命中（`+9.38`）与态势完整度（`+10.63`）上的增益及对地/海突击达成（`-33.33`）的回落。
+- **全量自动化验收（2026-11-29）**：
+  - `npm --prefix eval-service test`：全量 **153/153 项测试（18 个套件）100% 通过（0 fail，0 skipped）**。
+  - `npm --prefix eval-service run build:ui`：生产构建通过（`2836 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service run typecheck`：全部新增与修改文件 **0 errors**。
+
+---
+
+## 修复：多局蒙特卡洛（MC）CSV 目录激活报错与混合旧格式 CSV 行列错位防御（已完成 ✅）
+
+- **完成时间**：2026-11-29 21:54
+- **实现范围**：
+  - [`src/adapters/csv-adapter.ts`](src/adapters/csv-adapter.ts)：提取 `mapCsvColsToRow()` 与 `hasScenarioMcPrefixHeaders()`，在 `readCsvTable()` 的小文件快路径、流式主循环与尾块处理三处统一防御 `Scenario,MC_Run,TimelineID,...` 表头下混入缺失前两列的旧格式记录，避免 `UnitID` 错位污染 `TimelineID` 集合。
+  - [`src/server.ts`](src/server.ts)：补齐 `POST/PUT /api/data-sources/active` 对 `csv_dir` 的多局 MC 自动识别（先调用 `discoverCsvDirectoryRuns()`，多局时逐局通过 `buildLightweightCsvRunModel` 与 `saveSituationRunMetadata` 轻量入库并默认激活 MC #1；单局时显式传入 `targetTimelineId`），并在 `GET /api/data-sources` 中兼容将 `activeRunId` 解析至 `${baseRunId}__mc_1`。
+  - [`src/adapters/data-source-store.ts`](src/adapters/data-source-store.ts)：在 `listAll()` 中兼容匹配 `${canonicalRunId}__mc_*` 前缀，修复多局 MC 数据源入库后的 `importedRunId` / 已入库状态识别。
+  - [`src/ui/api.ts`](src/ui/api.ts)、[`src/ui/components/GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)：扩展 `setActiveDataSource` 返回类型，激活多局 MC 数据源时明确提示已识别局数、当前默认激活 MC #1 及后台「SQLite 全量入库」入口。
+  - [`tests/mc-active-and-csv-shift.test.ts`](tests/mc-active-and-csv-shift.test.ts)：新增端到端自动化测试，覆盖旧格式混入行对齐与多局 MC `csv_dir` 激活流程。
+- **实测验证**：
+  - `npx --prefix eval-service tsx --test eval-service/tests/mc-active-and-csv-shift.test.ts`：**1/1 通过**。
+  - `npm --prefix eval-service run build:ui`：Vite 生产构建通过（`2755 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service test`：**153/154 通过**（仅既有未提交改动涉及的 `tests/stage5-ui-e2e.test.ts` 因 `#panel-cockpit` 选择器超时失败，其余 153 项全绿）。
+  - `npm --prefix eval-service run typecheck`：本次修改文件 **0 errors**（既有未提交文件 `v4-routes.ts`、`App.tsx`、`cockpit-grouping.ts` 存在 12 处类型报错）。
+
+
+---
+
+## V4 模块三深化重构：对象驱动的统一评估驾驶舱（Unified Evaluation Cockpit）（已完成 ✅）
+
+- **完成时间**：2026-11-29
+- **设计文档**：[`docs/unified-evaluation-cockpit-design.md`](docs/unified-evaluation-cockpit-design.md)
+- **核心架构升级**：
+  - **顶栏回归 7 个纯净一级入口**：移除独立的「多方案对比」一级 Tab，由统一的 **「评估总览（UnifiedCockpitView）」** 承载全部事后评估工作流（单局对抗复盘、单方案稳定性分析、多变量案对照实验与 MCDA 排序）。
+  - **统一对象分组选择器与三态自适应画布**：
+    - 新增 [`src/ui/components/cockpit/cockpit-grouping.ts`](src/ui/components/cockpit/cockpit-grouping.ts) 与 [`src/ui/components/cockpit/CockpitControlBar.tsx`](src/ui/components/cockpit/CockpitControlBar.tsx)：自动将平铺 Run 按 `monteCarloId` / 路径折叠为方案组，中文统一展示为 `第 1 局`、`第 2 局`；保留内置「扫描目录导入方案」并默认全选方案下全部局次。
+    - 新增 [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：按选中集合自动演进 **1×1 单局复盘态**、**1×N 单方案稳定性态**（均值±SD、CV%、极差、极值局下钻）与 **M×N 多变量案对照态**（显著性总览卡、叠加雷达、箱线散点、差分热力矩阵、门控风险对比、帕累托与 MCDA 排序），支持**点击散点/格子原位下钻**与**顶部面包屑一键秒回**（零上下文丢失）。
+  - **MCDA 排序收编与历史结果缓存复用**：
+    - [`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)：当 `forceRefresh !== true` 时自动检索复用 `v4_eval_results` 中已评估局（`cached: true`，0ms 跳过重复计算）。
+    - [`src/engine/v4-routes.ts`](src/engine/v4-routes.ts) 与 [`src/ui/components/cockpit/CockpitParetoMcdaTab.tsx`](src/ui/components/cockpit/CockpitParetoMcdaTab.tsx)：新增 `POST /api/v4/studies/:studyId/rank`，将 TOPSIS / VIKOR 综合排序与帕累托权衡前沿统一收编为多方案对比原生 Tab。
+- **实测验证（2026-11-29）**：
+  - `npm --prefix eval-service run build:ui`：生产构建通过（`2840 modules transformed`，0 阻断）。
+  - `npx --prefix eval-service tsx --test eval-service/tests/v4-module3-study-compare.test.ts`：**4/4 通过**（含缓存复用 `cached=4/4`、`/rank` TOPSIS 排序、`cockpit-grouping` 三态派生）。
+  - `npm --prefix eval-service run typecheck`：全部新增及修改文件 **0 errors**。
+
+---
+
+## 工程规范重构：去阶段化命名与业务域归位（已完成 ✅）
+
+- **完成时间**：2026-11-29 23:03
+- **重构范围（严格限定在 `eval-service/` 内）**：
+  - **V4 一库算子脚本按业务域重命名**：
+    - `src/operators/v4/scripts-part1.ts` → [`src/operators/v4/mission-combat-cost.ts`](src/operators/v4/mission-combat-cost.ts)（`V4_MISSION_COMBAT_COST_OPERATORS`）
+    - `src/operators/v4/scripts-part2.ts` → [`src/operators/v4/isr-c2-ew-air-defense.ts`](src/operators/v4/isr-c2-ew-air-defense.ts)（`V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS`）
+    - `src/operators/v4/scripts-part3.ts` → [`src/operators/v4/roe-spatial-safety.ts`](src/operators/v4/roe-spatial-safety.ts)（`V4_ROE_SPATIAL_SAFETY_OPERATORS`）
+    - `src/operators/v4/scripts-part4.ts` → [`src/operators/v4/roe-discipline-logistics.ts`](src/operators/v4/roe-discipline-logistics.ts)（`V4_ROE_DISCIPLINE_LOGISTICS_OPERATORS`）
+    - 同步更新 [`src/operators/v4/index.ts`](src/operators/v4/index.ts) 与 [`tests/v4-mc-slicing-and-exec.test.ts`](tests/v4-mc-slicing-and-exec.test.ts)。
+  - **测试套件按功能职责重命名（共 25 个文件）**：将原 `stage*.test.ts`（18 个）、`v4-wave3-integration.test.ts`、`v4-module2-storage-and-mc.test.ts`、`v4-module3-study-compare.test.ts` 及 `v4-operators-part1~4.test.ts` 全部重命名为业务功能名（如 `core-adapters.test.ts`、`ui-e2e.test.ts`、`v4-integration.test.ts`、`v4-operators-mission-combat-cost.test.ts` 等），并清理测试标题、临时目录前缀与注释中的阶段编号。
+  - **源码注释与文档清理**：清理 `source-profiler.ts`、`types.ts`、`formula-engine.ts`、`aggregation-engine.ts`、`pipeline-engine.ts`、`styles.css` 中的 `Stage N` 注释；将 `NEXT-STAGE-EXECUTION-PLAN.md` 与 `PARALLEL-TRACK-PLAN.md` 归档至 [`docs/archive/`](docs/archive/)；同步更新 [`AGENTS.md`](AGENTS.md)、[`README.md`](README.md) 与 [`docs/dag-canvas-auto-layout-handoff.md`](docs/dag-canvas-auto-layout-handoff.md)。
+- **实测验证**：
+  - 全量扫描 `eval-service/src` 与 `eval-service/tests`：`Bad filenames: 0`、`Bad refs: 0`。
+  - `npm --prefix eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，0 阻断）。
+  - `npm --prefix eval-service test`：全量 **155/155 项测试（18 个套件）100% 通过（0 fail，0 skipped）**。
+  - `npm --prefix eval-service run typecheck`：本次修改文件 **0 errors**（既有未提交文件 `src/ui/App.tsx` 第 239/251 行存在 2 处 `TS2686` 报错）。

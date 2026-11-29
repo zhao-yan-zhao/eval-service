@@ -124,7 +124,7 @@ textarea:user-invalid {
   }
 }
 
-/* Stage 7: 二级子标签与原生手风琴样式 (遵循 WCAG 非纯色选中指示与 forced-colors 安全边框) */
+/* 二级子标签与原生手风琴样式 (遵循 WCAG 非纯色选中指示与 forced-colors 安全边框) */
 .subtab-bar {
   display: flex;
   overflow-x: auto;

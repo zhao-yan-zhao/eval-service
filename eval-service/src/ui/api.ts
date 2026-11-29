@@ -203,6 +203,8 @@ export interface StoredRunSummary {
   sourceKind: string;
   scenarioPath: string;
   timelineId: string | null;
+  monteCarloId?: string | null;
+  mcRun?: number | null;
   startClock: string;
   endClock: string;
   totalGameSeconds: number;
@@ -530,7 +532,14 @@ export const evalApi = {
     ),
 
   setActiveDataSource: (sourceId: string) =>
-    requestJson<{ activeSourceId: string; runId: string; dataSources: DataSourceStatus[] }>(
+    requestJson<{
+      activeSourceId: string;
+      runId: string;
+      isMonteCarlo?: boolean;
+      importedRunCount?: number;
+      monteCarloId?: string;
+      dataSources: DataSourceStatus[];
+    }>(
       '/api/data-sources/active',
       {
         method: 'POST',
@@ -1132,4 +1141,171 @@ export const evalApi = {
       `/api/v4/evaluations/${encodeURIComponent(evalId)}`,
       { method: 'DELETE' },
     ),
+
+  // ─── 多变量案对比研究 (Studies) ───
+  scanStudyDir: (parentDir: string) =>
+    requestJson<{
+      ok: boolean;
+      parentDir: string;
+      cases: Array<{
+        caseId: string;
+        caseName: string;
+        dirPath: string;
+        csvDir: string;
+        isMonteCarlo: boolean;
+        monteCarloId?: string;
+        runCount: number;
+        csvFileCount: number;
+        hasRolloverFiles: boolean;
+        scenarioName?: string;
+      }>;
+    }>('/api/v4/studies/scan-dir', {
+      method: 'POST',
+      body: JSON.stringify({ parentDir }),
+    }),
+
+  listStudies: (limit = 50) =>
+    requestJson<{
+      ok: boolean;
+      studies: Array<{
+        studyId: string;
+        name: string;
+        systemId: string;
+        systemName?: string;
+        targetSide?: string;
+        baselineCaseId: string;
+        caseCount: number;
+        status: string;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    }>(`/api/v4/studies?limit=${limit}`),
+
+  getStudy: (studyId: string) =>
+    requestJson<{
+      ok: boolean;
+      study: {
+        studyId: string;
+        name: string;
+        description?: string;
+        systemId: string;
+        systemName?: string;
+        metricGraphId?: string;
+        targetSide?: string;
+        baselineCaseId: string;
+        cases: Array<{
+          caseId: string;
+          caseName: string;
+          factorTag?: string;
+          dirPath: string;
+          csvDir: string;
+          isBaseline?: boolean;
+          monteCarloId?: string;
+          runCount?: number;
+          selectedTimelineIds?: string[];
+        }>;
+        status: string;
+        comparison?: import('../engine/mc-statistics.ts').StudyComparisonOutput;
+        createdAt: string;
+        updatedAt: string;
+      };
+    }>(`/api/v4/studies/${encodeURIComponent(studyId)}`),
+
+  saveStudy: (body: {
+    studyId?: string;
+    name: string;
+    description?: string;
+    systemId: string;
+    systemName?: string;
+    metricGraphId?: string;
+    targetSide?: string;
+    baselineCaseId: string;
+    cases: Array<Record<string, unknown>>;
+  }) =>
+    requestJson<{
+      ok: boolean;
+      study: { studyId: string; name: string; status: string };
+    }>('/api/v4/studies', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  deleteStudy: (studyId: string) =>
+    requestJson<{ ok: boolean; deleted: boolean; studyId: string }>(
+      `/api/v4/studies/${encodeURIComponent(studyId)}`,
+      { method: 'DELETE' },
+    ),
+
+  runStudy: (studyId: string, body: { maxRunsPerCase?: number; forceRefresh?: boolean } = {}) =>
+    requestJson<{
+      ok: boolean;
+      job: {
+        jobId: string;
+        studyId: string;
+        status: 'running' | 'completed' | 'failed';
+        totalCells: number;
+        completedCells: number;
+        failedCells: number;
+        cells: Array<{
+          caseId: string;
+          caseName: string;
+          runId: string;
+          mcRun: number;
+          timelineId: string;
+          status: 'pending' | 'running' | 'done' | 'warning' | 'disqualified' | 'failed';
+          cached?: boolean;
+          overallScore?: number | null;
+          gateVerdict?: string;
+          evalId?: string;
+          error?: string;
+          latencyMs?: number;
+        }>;
+      };
+    }>(`/api/v4/studies/${encodeURIComponent(studyId)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getStudyJob: (studyId: string) =>
+    requestJson<{
+      ok: boolean;
+      job: {
+        jobId: string;
+        studyId: string;
+        status: 'running' | 'completed' | 'failed';
+        totalCells: number;
+        completedCells: number;
+        failedCells: number;
+        cells: Array<{
+          caseId: string;
+          caseName: string;
+          runId: string;
+          mcRun: number;
+          timelineId: string;
+          status: 'pending' | 'running' | 'done' | 'warning' | 'disqualified' | 'failed';
+          cached?: boolean;
+          overallScore?: number | null;
+          gateVerdict?: string;
+          evalId?: string;
+          error?: string;
+          latencyMs?: number;
+        }>;
+      } | null;
+    }>(`/api/v4/studies/${encodeURIComponent(studyId)}/job`),
+
+  rankStudy: (studyId: string, body: { method?: 'topsis' | 'vikor'; v?: number } = {}) =>
+    requestJson<{
+      ok: boolean;
+      studyId: string;
+      method: 'topsis' | 'vikor';
+      criteria: string[];
+      alternatives: string[];
+      result: Record<string, unknown>;
+    }>(`/api/v4/studies/${encodeURIComponent(studyId)}/rank`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getStudyReportUrl: (studyId: string) =>
+    `/api/v4/studies/${encodeURIComponent(studyId)}/report?format=markdown`,
 };

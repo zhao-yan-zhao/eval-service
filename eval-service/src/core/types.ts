@@ -826,7 +826,7 @@ export interface TacticalFeedbackPayload {
   recommendedDoctrinePatches: Record<string, unknown>;
 }
 
-// ──────────────────── 离线仿真产物剖析契约 (Stage 7) ────────────────────
+// ──────────────────── 离线仿真产物剖析契约 ────────────────────
 
 export interface CatalogEventField {
   name: string;
@@ -1039,9 +1039,7 @@ export interface RunSourceProfile {
   };
 }
 
-// ──────────────────── Stage 9：自定义衍生算子与工作台对比/扫参 ────────────────────
-
-// ──────────────────── Stage 9 & Stage 10：算子流水线与 LibFormula/聚合计算契约 ────────────────────
+// ──────────────────── 自定义衍生算子、算子流水线与 LibFormula/聚合计算契约 ────────────────────
 
 export type FieldDataType = 'number' | 'string' | 'boolean' | 'datetime';
 

@@ -1,6 +1,6 @@
 /**
  * 算子流水线引擎 (Pipeline Engine) 与即时试算预览 (Dry-Run Preview)
- * 满足 Stage 10 & 11 算子流水线核心契约：
+ * 算子流水线核心契约：
  * 1. 统一调度 行内公式 (formula_pipeline) 与 跨行分组聚合 (aggregation)
  * 2. 预览试算 executeFormulaOrAggPreview:
  *    - 接收采样数据集与节点配置

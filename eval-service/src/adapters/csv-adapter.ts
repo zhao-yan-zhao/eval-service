@@ -132,6 +132,41 @@ function splitCsvRecords(text: string): Array<{ lineNumber: number; recordText: 
   return out;
 }
 
+const CSV_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function hasScenarioMcPrefixHeaders(headers: string[]): boolean {
+  return (
+    headers.length >= 3 &&
+    headers[0] === 'Scenario' &&
+    headers[1] === 'MC_Run' &&
+    headers[2] === 'TimelineID'
+  );
+}
+
+function mapCsvColsToRow(
+  headers: string[],
+  cols: string[],
+  hasScenarioMcPrefix: boolean,
+): Record<string, string> {
+  const data: Record<string, string> = {};
+  const isLegacyUnprefixedRow =
+    hasScenarioMcPrefix &&
+    cols.length <= headers.length - 2 &&
+    CSV_UUID_RE.test((cols[0] ?? '').trim());
+  if (isLegacyUnprefixedRow) {
+    data[headers[0]] = '';
+    data[headers[1]] = '';
+    for (let c = 2; c < headers.length; c += 1) {
+      data[headers[c]] = (cols[c - 2] ?? '').trim();
+    }
+    return data;
+  }
+  for (let c = 0; c < headers.length; c += 1) {
+    data[headers[c]] = (cols[c] ?? '').trim();
+  }
+  return data;
+}
+
 export interface ReadCsvTableOptions {
   targetTimelineId?: string;
   maxRows?: number;
@@ -173,16 +208,14 @@ export function readCsvTable(
     const headerLine = records[0].recordText.replace(/^\uFEFF+/g, '');
     if (!headerLine.trim()) return { bomCount, headers: [], rows: [] };
     const headers = parseCsvLine(headerLine).map((h) => h.replace(/^\uFEFF+/g, '').trim());
+    const hasScenarioMcPrefix = hasScenarioMcPrefixHeaders(headers);
     const rows: CsvRowRecord[] = [];
 
     for (let i = 1; i < records.length; i += 1) {
       const { lineNumber, recordText } = records[i];
       if (!recordText.trim()) continue;
       const cols = parseCsvLine(recordText);
-      const data: Record<string, string> = {};
-      for (let c = 0; c < headers.length; c += 1) {
-        data[headers[c]] = (cols[c] ?? '').trim();
-      }
+      const data = mapCsvColsToRow(headers, cols, hasScenarioMcPrefix);
       if (
         opts.targetTimelineId &&
         data.TimelineID &&
@@ -211,6 +244,7 @@ export function readCsvTable(
     let lineNum = 0;
     let bomCount = 0;
     let headers: string[] = [];
+    let hasScenarioMcPrefix = false;
     const rows: CsvRowRecord[] = [];
     let isFirstChunk = true;
     let totalMatchingRows = 0;
@@ -242,6 +276,7 @@ export function readCsvTable(
         if (lineNum === 1) {
           const headerLine = line.replace(/^\uFEFF+/g, '');
           headers = parseCsvLine(headerLine).map((h) => h.replace(/^\uFEFF+/g, '').trim());
+          hasScenarioMcPrefix = hasScenarioMcPrefixHeaders(headers);
           if (opts.headerOnly) {
             return { bomCount, headers, rows: [], totalRowsScanned: 0 };
           }
@@ -254,10 +289,7 @@ export function readCsvTable(
         }
 
         const cols = parseCsvLine(line);
-        const data: Record<string, string> = {};
-        for (let c = 0; c < headers.length; c += 1) {
-          data[headers[c]] = (cols[c] ?? '').trim();
-        }
+        const data = mapCsvColsToRow(headers, cols, hasScenarioMcPrefix);
 
         if (
           opts.targetTimelineId &&
@@ -287,10 +319,7 @@ export function readCsvTable(
       lineNum += 1;
       if (lineNum > 1 && (!opts.sampleStep || lineNum % opts.sampleStep === 0)) {
         const cols = parseCsvLine(finalChunk);
-        const data: Record<string, string> = {};
-        for (let c = 0; c < headers.length; c += 1) {
-          data[headers[c]] = (cols[c] ?? '').trim();
-        }
+        const data = mapCsvColsToRow(headers, cols, hasScenarioMcPrefix);
         if (
           !opts.targetTimelineId ||
           !data.TimelineID ||
@@ -1573,4 +1602,95 @@ export function buildLightweightCsvRunModel(
   model.coverage.hasMissionMeta = presentTables.has('missionchanged');
 
   return model;
+}
+
+export interface ScannedCaseInfo {
+  caseId: string;
+  caseName: string;
+  dirPath: string;
+  csvDir: string;
+  isMonteCarlo: boolean;
+  monteCarloId?: string;
+  runCount: number;
+  csvFileCount: number;
+  hasRolloverFiles: boolean;
+  scenarioName?: string;
+  runs: DiscoveredCsvRun[];
+}
+
+/**
+ * 扫描父目录（如 G:\Eventexport）及其直接子目录，发现所有 F1 推演方案目录（支持基础案 + 多个变量案）。
+ */
+export function scanParentDirectoryForCases(parentDir: string): {
+  parentDir: string;
+  cases: ScannedCaseInfo[];
+} {
+  const resolvedParent = path.resolve(parentDir);
+  if (!fs.existsSync(resolvedParent) || !fs.statSync(resolvedParent).isDirectory()) {
+    throw new Error(`父目录不存在或不是文件夹: ${parentDir}`);
+  }
+
+  const candidateDirs: Array<{ name: string; dirPath: string }> = [];
+  // 先检查父目录自身是否直接包含 CSV
+  const selfCsvDir = locateCsvDirectory(resolvedParent);
+  const selfHasCsv =
+    fs.existsSync(selfCsvDir) &&
+    fs.readdirSync(selfCsvDir).some((f) => f.toLowerCase().endsWith('.csv'));
+  if (selfHasCsv) {
+    candidateDirs.push({
+      name: path.basename(resolvedParent) || resolvedParent,
+      dirPath: resolvedParent,
+    });
+  } else {
+    const entries = fs.readdirSync(resolvedParent, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      if (ent.name.startsWith('.')) continue;
+      const subPath = path.join(resolvedParent, ent.name);
+      const subCsvDir = locateCsvDirectory(subPath);
+      if (
+        fs.existsSync(subCsvDir) &&
+        fs.readdirSync(subCsvDir).some((f) => f.toLowerCase().endsWith('.csv'))
+      ) {
+        candidateDirs.push({ name: ent.name, dirPath: subPath });
+      }
+    }
+  }
+
+  const cases: ScannedCaseInfo[] = [];
+  for (let idx = 0; idx < candidateDirs.length; idx += 1) {
+    const cand = candidateDirs[idx]!;
+    try {
+      const disc = discoverCsvDirectoryRuns(cand.dirPath);
+      const csvFiles = fs
+        .readdirSync(disc.csvDir)
+        .filter((f) => f.toLowerCase().endsWith('.csv'));
+      const canonicalCounts = new Map<string, number>();
+      for (const f of csvFiles) {
+        const canon = resolveCanonicalCsvEventName(f).toLowerCase();
+        canonicalCounts.set(canon, (canonicalCounts.get(canon) ?? 0) + 1);
+      }
+      const hasRolloverFiles = [...canonicalCounts.values()].some((c) => c > 1);
+      const safeId = cand.name
+        .replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || `case_${idx + 1}`;
+      cases.push({
+        caseId: `case_${idx + 1}_${safeId}`,
+        caseName: cand.name,
+        dirPath: cand.dirPath,
+        csvDir: disc.csvDir,
+        isMonteCarlo: disc.isMonteCarlo,
+        monteCarloId: disc.monteCarloId,
+        runCount: disc.runs.length,
+        csvFileCount: csvFiles.length,
+        hasRolloverFiles,
+        scenarioName: disc.runs[0]?.scenarioName ?? cand.name,
+        runs: disc.runs,
+      });
+    } catch {
+      // 跳过无法解析的目录
+    }
+  }
+
+  return { parentDir: resolvedParent, cases };
 }

@@ -70,7 +70,7 @@ npm run dev:server
 # TypeScript 严格类型检查
 npm run typecheck
 
-# 全套自动化测试（Stage 1~4 核心与后端 + Stage 5~6 UI 测试 + Stage 7~9 数据规范与算子工坊 + Stage 10~13 流水线 AST/聚合/单一真相源自动同步，全量 50 项测试通过）
+# 全套自动化测试（核心适配器与后端 API、UI E2E、数据剖析与算子流水线 AST/聚合/单一真相源、SQLite 三库、MCDA 及 V4 全链路）
 npm test
 ```
 

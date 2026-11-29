@@ -8,10 +8,10 @@ import type {
   V4OperatorLayer,
   V4OperatorScriptSpec,
 } from './types.ts';
-import { V4_OPERATORS_PART1 } from './scripts-part1.ts';
-import { V4_OPERATORS_PART2 } from './scripts-part2.ts';
-import { V4_OPERATORS_PART3 } from './scripts-part3.ts';
-import { V4_OPERATORS_PART4 } from './scripts-part4.ts';
+import { V4_MISSION_COMBAT_COST_OPERATORS } from './mission-combat-cost.ts';
+import { V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS } from './isr-c2-ew-air-defense.ts';
+import { V4_ROE_SPATIAL_SAFETY_OPERATORS } from './roe-spatial-safety.ts';
+import { V4_ROE_DISCIPLINE_LOGISTICS_OPERATORS } from './roe-discipline-logistics.ts';
 import {
   V4OperatorExecutionService,
   type V4OperatorExecutionServiceOptions,
@@ -40,10 +40,10 @@ export {
 };
 
 export const ALL_V4_OPERATOR_SCRIPTS: V4OperatorScriptSpec[] = [
-  ...V4_OPERATORS_PART1,
-  ...(V4_OPERATORS_PART2 as unknown as V4OperatorScriptSpec[]),
-  ...V4_OPERATORS_PART3,
-  ...V4_OPERATORS_PART4,
+  ...V4_MISSION_COMBAT_COST_OPERATORS,
+  ...(V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS as unknown as V4OperatorScriptSpec[]),
+  ...V4_ROE_SPATIAL_SAFETY_OPERATORS,
+  ...V4_ROE_DISCIPLINE_LOGISTICS_OPERATORS,
 ];
 
 export const V4_FACT_OPERATORS: V4OperatorScriptSpec[] = ALL_V4_OPERATOR_SCRIPTS.filter(

@@ -195,6 +195,26 @@ export interface StoredV4McBatchRecord extends StoredV4McBatchSummary {
   runSummaries: Array<Record<string, unknown>>;
 }
 
+export interface StoredV4StudySummary {
+  studyId: string;
+  name: string;
+  description?: string;
+  systemId: string;
+  systemName?: string;
+  metricGraphId?: string;
+  targetSide?: string;
+  baselineCaseId: string;
+  caseCount: number;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredV4StudyRecord extends StoredV4StudySummary {
+  cases: Array<Record<string, unknown>>;
+  comparison?: Record<string, unknown>;
+}
+
 export interface RealtimeJudgementCard {
   cardId: string;
   runId: string;
@@ -454,6 +474,24 @@ export class EvalSqliteStore {
         ON v4_mc_batch_results (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_v4_mc_batches_mc
         ON v4_mc_batch_results (monte_carlo_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS v4_studies (
+        study_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        system_id TEXT NOT NULL,
+        system_name TEXT,
+        metric_graph_id TEXT,
+        target_side TEXT,
+        baseline_case_id TEXT NOT NULL,
+        cases_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        comparison_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_v4_studies_updated
+        ON v4_studies (updated_at DESC);
 
       CREATE TABLE IF NOT EXISTS v4_operators (
         id TEXT PRIMARY KEY,
@@ -1275,6 +1313,119 @@ export class EvalSqliteStore {
     return Number((this.db.prepare('SELECT COUNT(*) AS c FROM v4_mc_batch_results').get() as { c: number }).c);
   }
 
+  // ─── V4 多变量案对比研究 (v4_studies) ───
+  saveV4Study(record: {
+    studyId: string;
+    name: string;
+    description?: string;
+    systemId: string;
+    systemName?: string;
+    metricGraphId?: string;
+    targetSide?: string;
+    baselineCaseId: string;
+    cases: Array<Record<string, unknown>>;
+    status?: string;
+    comparison?: Record<string, unknown>;
+    createdAt?: string;
+    updatedAt?: string;
+  }): StoredV4StudyRecord {
+    const now = new Date().toISOString();
+    const existing = this.getV4Study(record.studyId);
+    const createdAt = record.createdAt ?? existing?.createdAt ?? now;
+    const updatedAt = record.updatedAt ?? now;
+    const status = record.status ?? existing?.status ?? 'draft';
+    const comparisonObj = record.comparison ?? existing?.comparison;
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO v4_studies (
+          study_id, name, description, system_id, system_name, metric_graph_id,
+          target_side, baseline_case_id, cases_json, status, comparison_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.studyId,
+        record.name,
+        record.description ?? null,
+        record.systemId,
+        record.systemName ?? null,
+        record.metricGraphId ?? null,
+        record.targetSide ?? null,
+        record.baselineCaseId,
+        JSON.stringify(record.cases ?? []),
+        status,
+        comparisonObj ? JSON.stringify(comparisonObj) : null,
+        createdAt,
+        updatedAt,
+      );
+    return this.getV4Study(record.studyId)!;
+  }
+
+  listV4Studies(limit = 50): StoredV4StudySummary[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT study_id, name, description, system_id, system_name, metric_graph_id,
+                target_side, baseline_case_id, cases_json, status, created_at, updated_at
+         FROM v4_studies
+         ORDER BY updated_at DESC
+         LIMIT ?`,
+      )
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => {
+      const cases = JSON.parse(String(r.cases_json || '[]')) as unknown[];
+      return {
+        studyId: String(r.study_id),
+        name: String(r.name),
+        description: r.description ? String(r.description) : undefined,
+        systemId: String(r.system_id),
+        systemName: r.system_name ? String(r.system_name) : undefined,
+        metricGraphId: r.metric_graph_id ? String(r.metric_graph_id) : undefined,
+        targetSide: r.target_side ? String(r.target_side) : undefined,
+        baselineCaseId: String(r.baseline_case_id),
+        caseCount: Array.isArray(cases) ? cases.length : 0,
+        status: String(r.status || 'draft'),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    });
+  }
+
+  getV4Study(studyId: string): StoredV4StudyRecord | null {
+    const r = this.db
+      .prepare('SELECT * FROM v4_studies WHERE study_id = ?')
+      .get(studyId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    const cases = JSON.parse(String(r.cases_json || '[]')) as Array<Record<string, unknown>>;
+    return {
+      studyId: String(r.study_id),
+      name: String(r.name),
+      description: r.description ? String(r.description) : undefined,
+      systemId: String(r.system_id),
+      systemName: r.system_name ? String(r.system_name) : undefined,
+      metricGraphId: r.metric_graph_id ? String(r.metric_graph_id) : undefined,
+      targetSide: r.target_side ? String(r.target_side) : undefined,
+      baselineCaseId: String(r.baseline_case_id),
+      caseCount: cases.length,
+      cases,
+      status: String(r.status || 'draft'),
+      comparison: r.comparison_json
+        ? (JSON.parse(String(r.comparison_json)) as Record<string, unknown>)
+        : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  deleteV4Study(studyId: string): boolean {
+    const info = this.db.prepare('DELETE FROM v4_studies WHERE study_id = ?').run(studyId);
+    return info.changes > 0;
+  }
+
+  countV4Studies(): number {
+    return Number((this.db.prepare('SELECT COUNT(*) AS c FROM v4_studies').get() as { c: number }).c);
+  }
+
   saveRealtimeCard(card: RealtimeJudgementCard): void {
     this.db
       .prepare(
@@ -2076,6 +2227,7 @@ export class EvalSqliteStore {
       v4MetricGraphs,
       v4SystemDags,
       v4Components: this.countV4Components(),
+      v4Studies: this.countV4Studies(),
     };
     let dbBytes = 0;
     if (this.dbPath !== ':memory:' && fs.existsSync(this.dbPath)) {

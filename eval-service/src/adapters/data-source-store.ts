@@ -475,12 +475,26 @@ export class DataSourceStore {
     for (const src of this.sources.values()) {
       const probe = probeSimulationPath(src.path, src.id);
       const canonicalRunId = this.resolveRunIdForSource(src.id);
+      const mcPrefix = `${canonicalRunId}__mc_`;
+      const mcRunId = knownRunIds
+        ? Array.from(knownRunIds)
+            .filter((id) => id.startsWith(mcPrefix))
+            .sort((a, b) => {
+              const na = Number.parseInt(a.slice(mcPrefix.length), 10);
+              const nb = Number.parseInt(b.slice(mcPrefix.length), 10);
+              return (Number.isFinite(na) ? na : Number.MAX_SAFE_INTEGER) - (Number.isFinite(nb) ? nb : Number.MAX_SAFE_INTEGER);
+            })[0]
+        : undefined;
       const isImported =
         knownRunIds &&
         (knownRunIds.has(canonicalRunId) ||
           knownRunIds.has(src.id) ||
+          Boolean(mcRunId) ||
           (probe.timelineId && knownRunIds.has(`csv-${probe.timelineId}`)) ||
           (probe.timelineId && knownRunIds.has(probe.timelineId)));
+      const resolvedImportedRunId = isImported
+        ? (knownRunIds.has(canonicalRunId) ? canonicalRunId : mcRunId ?? canonicalRunId)
+        : undefined;
 
       const resolved = probe.resolvedPath ?? resolvePhysicalPath(src.path, src.id);
       const isArchived = resolved
@@ -501,7 +515,7 @@ export class DataSourceStore {
         scenarioName: probe.scenarioName ?? src.scenarioName,
         timelineId: probe.timelineId,
         tablesFound: probe.tablesFound,
-        importedRunId: isImported ? canonicalRunId : undefined,
+        importedRunId: resolvedImportedRunId,
         error: probe.error,
       });
     }

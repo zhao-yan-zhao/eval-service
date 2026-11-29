@@ -5,7 +5,13 @@ import path from 'node:path';
 import booleanPointInPolygon from '@turf/boolean-point-in-polygon';
 import distance from '@turf/distance';
 import { point as turfPoint, polygon as turfPolygon } from '@turf/helpers';
-import { locateCsvDirectory, readCsvTable } from '../adapters/csv-adapter.ts';
+import {
+  locateCsvDirectory,
+  readCsvTable,
+  scanParentDirectoryForCases,
+} from '../adapters/csv-adapter.ts';
+import { computeTopsisRank, computeVikorRank } from '../operators/mcda-adapter.ts';
+import { getStudyBatchJob, startStudyBatchJob } from './mc-study-service.ts';
 import type {
   EvalSqliteStore,
   StoredV4EvalRecord,
@@ -1830,6 +1836,329 @@ function evaluateSystemDagWithInputs(
   });
 }
 
+const MAX_V4_METRIC_SNAPSHOT_ROWS = 200;
+
+function buildV4MetricSnapshots(
+  dag: EvaluationSystemDag,
+  overallMetricResult: MetricGraphExecutionResult,
+  sideMetricResults: Record<string, MetricGraphExecutionResult>,
+  overallEval: EvaluationDagOutput,
+  bySideEval: Record<string, EvaluationDagOutput>,
+  sides: string[],
+  effectStore: EffectStore,
+  maxRows = MAX_V4_METRIC_SNAPSHOT_ROWS,
+): V4MetricSnapshotItem[] {
+  const nodeMap = new Map(dag.nodes.map((n) => [n.id, n]));
+  const snapshots: V4MetricSnapshotItem[] = [];
+
+  for (const node of dag.nodes) {
+    if (node.kind !== 'metric_proxy' && node.kind !== 'metric') continue;
+    const paramMetricId =
+      typeof node.params?.metricId === 'string' ? node.params.metricId.trim() : '';
+    const metricId = (node.refId?.trim() || paramMetricId || node.id).trim();
+    if (!metricId) continue;
+
+    const outgoingEdge = dag.edges.find((e) => e.sourceNodeId === node.id);
+    const parentNode = outgoingEdge ? nodeMap.get(outgoingEdge.targetNodeId) : undefined;
+    const parentEffectDef =
+      parentNode?.inlineEffect ??
+      (parentNode?.refId ? effectStore.get(parentNode.refId) : undefined);
+
+    const parentEffectId = parentNode?.id;
+    const parentEffectLabel =
+      parentNode?.label ||
+      parentEffectDef?.name ||
+      (parentEffectId ? overallEval.nodeResults?.[parentEffectId]?.label : undefined);
+    const targetField =
+      parentEffectDef?.metricBinding?.targetField ??
+      (typeof node.params?.targetField === 'string' ? node.params.targetField : undefined);
+    const reduce =
+      parentEffectDef?.metricBinding?.reduce ??
+      (typeof node.params?.reduce === 'string' ? node.params.reduce : undefined);
+
+    const toSlice = (
+      metricResult: MetricGraphExecutionResult | undefined,
+      evalOutput: EvaluationDagOutput | undefined,
+    ): V4MetricTableSlice => {
+      const metricInput =
+        metricResult?.metricInputsForSystem?.[metricId] ??
+        metricResult?.metricInputsForSystem?.[node.id];
+      const rawRows = Array.isArray(metricInput?.dataset?.rows)
+        ? metricInput!.dataset!.rows
+        : [];
+      const schemaCols =
+        metricInput?.dataset?.columns ?? metricInput?.dataset?.schema ?? [];
+      let columns: Array<{ name: string; displayName?: string; type?: string }> =
+        schemaCols.map((c) => ({
+          name: c.name,
+          ...(c.displayName ? { displayName: c.displayName } : {}),
+          ...(c.type ? { type: c.type } : {}),
+        }));
+      if (columns.length === 0 && rawRows.length > 0) {
+        columns = Object.keys(rawRows[0]).map((name) => ({ name }));
+      }
+
+      const rawScalar = metricInput?.value;
+      let value: number | boolean | null | undefined =
+        typeof rawScalar === 'number' || typeof rawScalar === 'boolean'
+          ? rawScalar
+          : undefined;
+      if (value === undefined && parentEffectId) {
+        const parentRaw = evalOutput?.nodeResults?.[parentEffectId]?.rawValue;
+        if (typeof parentRaw === 'number' || typeof parentRaw === 'boolean') {
+          value = parentRaw;
+        }
+      }
+      if (value === undefined) {
+        const nodeRaw = evalOutput?.nodeResults?.[node.id]?.rawValue;
+        if (typeof nodeRaw === 'number' || typeof nodeRaw === 'boolean') {
+          value = nodeRaw;
+        }
+      }
+
+      return {
+        status: metricInput?.status ?? 'unavailable',
+        ...(value !== undefined ? { value } : {}),
+        columns,
+        rows: rawRows.slice(0, maxRows),
+        totalRows: rawRows.length,
+        truncated: rawRows.length > maxRows,
+        ...(metricInput?.missingDataReason
+          ? { missingDataReason: metricInput.missingDataReason }
+          : {}),
+      };
+    };
+
+    const bySide: Record<string, V4MetricTableSlice> = {};
+    for (const side of sides) {
+      bySide[side] = toSlice(sideMetricResults[side], bySideEval[side]);
+    }
+
+    snapshots.push({
+      metricId,
+      proxyNodeId: node.id,
+      label: node.label || metricId,
+      ...(parentEffectId ? { parentEffectId } : {}),
+      ...(parentEffectLabel ? { parentEffectLabel } : {}),
+      ...(targetField ? { targetField } : {}),
+      ...(reduce ? { reduce } : {}),
+      overall: toSlice(overallMetricResult, overallEval),
+      bySide,
+    });
+  }
+
+  return snapshots;
+}
+
+// ──────────────────── 公共全阵营对比评估执行器（供单局与 Study 批量复用） ────────────────────
+
+export interface SystemCompareSidesPayload {
+  ok: true;
+  evalId: string;
+  createdAt: string;
+  systemId: string;
+  systemName: string;
+  systemVersion: string;
+  runId: string;
+  metricGraphId?: string;
+  sides: string[];
+  sideSummaries: StoredV4EvalSideSummary[];
+  overall: EvaluationDagRunOutput;
+  bySide: Record<string, EvaluationDagRunOutput>;
+  metricSnapshots: V4MetricSnapshotItem[];
+}
+
+export async function executeSystemCompareSidesInternal(
+  systemId: string,
+  body: Record<string, unknown>,
+  deps: V4RouteDeps,
+): Promise<
+  | { ok: true; payload: SystemCompareSidesPayload }
+  | { ok: false; status: number; error: string; extra?: Record<string, unknown> }
+> {
+  const prepared = prepareSystemDagContext(body, deps, {
+    urlSystemId: systemId,
+    requireMetricGraph: true,
+  });
+  if (!prepared.ok) {
+    return { ok: false, status: prepared.status, error: prepared.error, extra: prepared.extra };
+  }
+
+  const ctx = prepared.context;
+  const rawMetricGraph = ctx.metricGraph!;
+  const { targetSide: _ignoredSide, ...compareGlobalParams } = ctx.globalParams;
+  const compareParamOverrides: Record<string, Record<string, unknown>> = {};
+  for (const [k, v] of Object.entries(ctx.mergedParamOverrides)) {
+    const { targetSide: _ignoredNodeSide, ...rest } = v;
+    if (Object.keys(rest).length > 0) {
+      compareParamOverrides[k] = rest;
+    }
+  }
+  const metricGraph =
+    rawMetricGraph.globalParams && 'targetSide' in rawMetricGraph.globalParams
+      ? {
+          ...rawMetricGraph,
+          globalParams: (({ targetSide: _ignoredMgSide, ...rest }) => rest)(
+            rawMetricGraph.globalParams,
+          ),
+        }
+      : rawMetricGraph;
+
+  const { resolvedOperatorResults, nodeOverrides } = await resolveOperatorsForMetricGraph(
+    metricGraph,
+    {
+      runId: ctx.runId,
+      dataSourceId: ctx.dataSourceId,
+      csvDir: ctx.csvDir,
+      targetTimelineId: ctx.targetTimelineId,
+      mcRun: ctx.mcRun,
+      inputDfDict: body.inputDfDict,
+      globalParams: compareGlobalParams,
+      paramOverrides: compareParamOverrides,
+      providedOperatorResults: ctx.providedOpResults,
+    },
+    deps,
+  );
+
+  const sides = discoverSidesFromOperatorResults(resolvedOperatorResults);
+
+  const overallMetricResult = await evaluateMetricGraph(
+    metricGraph,
+    resolvedOperatorResults,
+    {
+      runId: ctx.runId,
+      cache: deps.cache,
+      paramOverrides: nodeOverrides,
+      globalParamOverrides: compareGlobalParams,
+    },
+  );
+
+  let overall: EvaluationDagRunOutput;
+  const bySide: Record<string, EvaluationDagRunOutput> = {};
+  const sideMetricResults: Record<string, MetricGraphExecutionResult> = {};
+  try {
+    overall = evaluateSystemDagWithInputs(
+      ctx.dag,
+      overallMetricResult.metricInputsForSystem,
+      ctx.explicitMetricInputs,
+      deps,
+      {
+        evalId: ctx.evalId,
+        runId: ctx.runId,
+        strictWeightValidation: ctx.strictWeightValidation,
+      },
+    );
+
+    for (const side of sides) {
+      const slicedOpResults = sliceOperatorResultsBySide(resolvedOperatorResults, side);
+      const sideMetricResult = await evaluateMetricGraph(
+        metricGraph,
+        slicedOpResults,
+        {
+          runId: ctx.runId,
+          cache: deps.cache,
+          paramOverrides: nodeOverrides,
+          globalParamOverrides: compareGlobalParams,
+        },
+      );
+      sideMetricResults[side] = sideMetricResult;
+      bySide[side] = evaluateSystemDagWithInputs(
+        ctx.dag,
+        sideMetricResult.metricInputsForSystem,
+        ctx.explicitMetricInputs,
+        deps,
+        {
+          evalId: ctx.evalId ? `${ctx.evalId}_${side}` : undefined,
+          runId: ctx.runId,
+          strictWeightValidation: ctx.strictWeightValidation,
+        },
+      );
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 400,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const resolvedSystemId = asNonEmptyString(ctx.dag.systemId) ?? systemId;
+  const resolvedMetricGraphId =
+    asNonEmptyString(metricGraph.graphId) ??
+    asNonEmptyString(body.metricGraphId) ??
+    asNonEmptyString(ctx.dag.metricGraphId);
+  const evalId =
+    overall.evalId ||
+    `v4eval_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const createdAt = overall.createdAt || new Date().toISOString();
+  const systemName = ctx.dag.name || resolvedSystemId;
+  const systemVersion = ctx.dag.version || '1.0.0';
+  const sideSummaries: StoredV4EvalSideSummary[] = sides.map((side) => ({
+    side,
+    overallScore: bySide[side]?.overallScore ?? null,
+    rawOverallScore: bySide[side]?.rawOverallScore ?? null,
+    gateVerdict: bySide[side]?.gateVerdict ?? 'PASS',
+    availableWeightRatio: bySide[side]?.availableWeightRatio ?? 0,
+  }));
+  const metricSnapshots = buildV4MetricSnapshots(
+    ctx.dag,
+    overallMetricResult,
+    sideMetricResults,
+    overall,
+    bySide,
+    sides,
+    deps.effectStore,
+  );
+
+  if (body.persist !== false && deps.getEvalStore) {
+    const evalRecord: StoredV4EvalRecord & {
+      batchId?: string;
+      monteCarloId?: string;
+      mcRun?: number;
+    } = {
+      evalId,
+      runId: ctx.runId,
+      dataSourceId: ctx.dataSourceId,
+      systemId: resolvedSystemId,
+      systemName,
+      systemVersion,
+      metricGraphId: resolvedMetricGraphId,
+      sides,
+      overallScore: overall.overallScore ?? null,
+      gateVerdict: overall.gateVerdict ?? 'PASS',
+      availableWeightRatio: overall.availableWeightRatio ?? 0,
+      sideSummaries,
+      overall,
+      bySide,
+      metricSnapshots,
+      createdAt,
+      batchId: asNonEmptyString(body.batchId),
+      monteCarloId: asNonEmptyString(body.monteCarloId),
+      mcRun: typeof body.mcRun === 'number' && Number.isFinite(body.mcRun) ? body.mcRun : undefined,
+    };
+    deps.getEvalStore().saveV4Evaluation(evalRecord);
+  }
+
+  return {
+    ok: true,
+    payload: {
+      ok: true,
+      evalId,
+      createdAt,
+      systemId: resolvedSystemId,
+      systemName,
+      systemVersion,
+      runId: ctx.runId,
+      metricGraphId: resolvedMetricGraphId,
+      sides,
+      sideSummaries,
+      overall,
+      bySide,
+      metricSnapshots,
+    },
+  };
+}
+
 // ──────────────────── V4 REST API 路由总分发器 ────────────────────
 
 export async function handleV4ApiRequest(
@@ -2784,302 +3113,235 @@ export async function handleV4ApiRequest(
       return true;
     }
 
-const MAX_V4_METRIC_SNAPSHOT_ROWS = 200;
-
-function buildV4MetricSnapshots(
-  dag: EvaluationSystemDag,
-  overallMetricResult: MetricGraphExecutionResult,
-  sideMetricResults: Record<string, MetricGraphExecutionResult>,
-  overallEval: EvaluationDagOutput,
-  bySideEval: Record<string, EvaluationDagOutput>,
-  sides: string[],
-  effectStore: EffectStore,
-  maxRows = MAX_V4_METRIC_SNAPSHOT_ROWS,
-): V4MetricSnapshotItem[] {
-  const nodeMap = new Map(dag.nodes.map((n) => [n.id, n]));
-  const snapshots: V4MetricSnapshotItem[] = [];
-
-  for (const node of dag.nodes) {
-    if (node.kind !== 'metric_proxy' && node.kind !== 'metric') continue;
-    const paramMetricId =
-      typeof node.params?.metricId === 'string' ? node.params.metricId.trim() : '';
-    const metricId = (node.refId?.trim() || paramMetricId || node.id).trim();
-    if (!metricId) continue;
-
-    const outgoingEdge = dag.edges.find((e) => e.sourceNodeId === node.id);
-    const parentNode = outgoingEdge ? nodeMap.get(outgoingEdge.targetNodeId) : undefined;
-    const parentEffectDef =
-      parentNode?.inlineEffect ??
-      (parentNode?.refId ? effectStore.get(parentNode.refId) : undefined);
-
-    const parentEffectId = parentNode?.id;
-    const parentEffectLabel =
-      parentNode?.label ||
-      parentEffectDef?.name ||
-      (parentEffectId ? overallEval.nodeResults?.[parentEffectId]?.label : undefined);
-    const targetField =
-      parentEffectDef?.metricBinding?.targetField ??
-      (typeof node.params?.targetField === 'string' ? node.params.targetField : undefined);
-    const reduce =
-      parentEffectDef?.metricBinding?.reduce ??
-      (typeof node.params?.reduce === 'string' ? node.params.reduce : undefined);
-
-    const toSlice = (
-      metricResult: MetricGraphExecutionResult | undefined,
-      evalOutput: EvaluationDagOutput | undefined,
-    ): V4MetricTableSlice => {
-      const metricInput =
-        metricResult?.metricInputsForSystem?.[metricId] ??
-        metricResult?.metricInputsForSystem?.[node.id];
-      const rawRows = Array.isArray(metricInput?.dataset?.rows)
-        ? metricInput!.dataset!.rows
-        : [];
-      const schemaCols =
-        metricInput?.dataset?.columns ?? metricInput?.dataset?.schema ?? [];
-      let columns: Array<{ name: string; displayName?: string; type?: string }> =
-        schemaCols.map((c) => ({
-          name: c.name,
-          ...(c.displayName ? { displayName: c.displayName } : {}),
-          ...(c.type ? { type: c.type } : {}),
-        }));
-      if (columns.length === 0 && rawRows.length > 0) {
-        columns = Object.keys(rawRows[0]).map((name) => ({ name }));
-      }
-
-      const rawScalar = metricInput?.value;
-      let value: number | boolean | null | undefined =
-        typeof rawScalar === 'number' || typeof rawScalar === 'boolean'
-          ? rawScalar
-          : undefined;
-      if (value === undefined && parentEffectId) {
-        const parentRaw = evalOutput?.nodeResults?.[parentEffectId]?.rawValue;
-        if (typeof parentRaw === 'number' || typeof parentRaw === 'boolean') {
-          value = parentRaw;
-        }
-      }
-      if (value === undefined) {
-        const nodeRaw = evalOutput?.nodeResults?.[node.id]?.rawValue;
-        if (typeof nodeRaw === 'number' || typeof nodeRaw === 'boolean') {
-          value = nodeRaw;
-        }
-      }
-
-      return {
-        status: metricInput?.status ?? 'unavailable',
-        ...(value !== undefined ? { value } : {}),
-        columns,
-        rows: rawRows.slice(0, maxRows),
-        totalRows: rawRows.length,
-        truncated: rawRows.length > maxRows,
-        ...(metricInput?.missingDataReason
-          ? { missingDataReason: metricInput.missingDataReason }
-          : {}),
-      };
-    };
-
-    const bySide: Record<string, V4MetricTableSlice> = {};
-    for (const side of sides) {
-      bySide[side] = toSlice(sideMetricResults[side], bySideEval[side]);
-    }
-
-    snapshots.push({
-      metricId,
-      proxyNodeId: node.id,
-      label: node.label || metricId,
-      ...(parentEffectId ? { parentEffectId } : {}),
-      ...(parentEffectLabel ? { parentEffectLabel } : {}),
-      ...(targetField ? { targetField } : {}),
-      ...(reduce ? { reduce } : {}),
-      overall: toSlice(overallMetricResult, overallEval),
-      bySide,
-    });
-  }
-
-  return snapshots;
-}
-
     const systemCompareSidesMatch = pathname.match(
       /^\/api\/v4\/system-dags\/([^/]+)\/compare-sides$/,
     );
     if (method === 'POST' && systemCompareSidesMatch) {
       const systemId = decodeURIComponent(systemCompareSidesMatch[1]);
       const body = await readJsonBody(req);
-      const prepared = prepareSystemDagContext(body, deps, {
-        urlSystemId: systemId,
-        requireMetricGraph: true,
-      });
-      if (!prepared.ok) {
-        sendError(sendJson, res, prepared.status, prepared.error, prepared.extra);
+      const result = await executeSystemCompareSidesInternal(systemId, body, deps);
+      if (!result.ok) {
+        sendError(sendJson, res, result.status, result.error, result.extra);
         return true;
       }
-
-      const ctx = prepared.context;
-      const rawMetricGraph = ctx.metricGraph!;
-      // 多阵营对比必须跑全量数据，剔除可能残留于 system.globalParams / paramOverrides / metricGraph.globalParams 的单阵营 targetSide
-      const { targetSide: _ignoredSide, ...compareGlobalParams } = ctx.globalParams;
-      const compareParamOverrides: Record<string, Record<string, unknown>> = {};
-      for (const [k, v] of Object.entries(ctx.mergedParamOverrides)) {
-        const { targetSide: _ignoredNodeSide, ...rest } = v;
-        if (Object.keys(rest).length > 0) {
-          compareParamOverrides[k] = rest;
-        }
-      }
-      const metricGraph =
-        rawMetricGraph.globalParams && 'targetSide' in rawMetricGraph.globalParams
-          ? {
-              ...rawMetricGraph,
-              globalParams: (({ targetSide: _ignoredMgSide, ...rest }) => rest)(
-                rawMetricGraph.globalParams,
-              ),
-            }
-          : rawMetricGraph;
-
-      const { resolvedOperatorResults, nodeOverrides } = await resolveOperatorsForMetricGraph(
-        metricGraph,
-        {
-          runId: ctx.runId,
-          dataSourceId: ctx.dataSourceId,
-          csvDir: ctx.csvDir,
-          targetTimelineId: ctx.targetTimelineId,
-          mcRun: ctx.mcRun,
-          inputDfDict: body.inputDfDict,
-          globalParams: compareGlobalParams,
-          paramOverrides: compareParamOverrides,
-          providedOperatorResults: ctx.providedOpResults,
-        },
-        deps,
-      );
-
-      const sides = discoverSidesFromOperatorResults(resolvedOperatorResults);
-
-      const overallMetricResult = await evaluateMetricGraph(
-        metricGraph,
-        resolvedOperatorResults,
-        {
-          runId: ctx.runId,
-          cache: deps.cache,
-          paramOverrides: nodeOverrides,
-          globalParamOverrides: compareGlobalParams,
-        },
-      );
-
-      let overall: EvaluationDagRunOutput;
-      const bySide: Record<string, EvaluationDagRunOutput> = {};
-      const sideMetricResults: Record<string, MetricGraphExecutionResult> = {};
-      try {
-        overall = evaluateSystemDagWithInputs(
-          ctx.dag,
-          overallMetricResult.metricInputsForSystem,
-          ctx.explicitMetricInputs,
-          deps,
-          {
-            evalId: ctx.evalId,
-            runId: ctx.runId,
-            strictWeightValidation: ctx.strictWeightValidation,
-          },
-        );
-
-        for (const side of sides) {
-          const slicedOpResults = sliceOperatorResultsBySide(resolvedOperatorResults, side);
-          const sideMetricResult = await evaluateMetricGraph(
-            metricGraph,
-            slicedOpResults,
-            {
-              runId: ctx.runId,
-              cache: deps.cache,
-              paramOverrides: nodeOverrides,
-              globalParamOverrides: compareGlobalParams,
-            },
-          );
-          sideMetricResults[side] = sideMetricResult;
-          bySide[side] = evaluateSystemDagWithInputs(
-            ctx.dag,
-            sideMetricResult.metricInputsForSystem,
-            ctx.explicitMetricInputs,
-            deps,
-            {
-              evalId: ctx.evalId ? `${ctx.evalId}_${side}` : undefined,
-              runId: ctx.runId,
-              strictWeightValidation: ctx.strictWeightValidation,
-            },
-          );
-        }
-      } catch (err) {
-        sendError(
-          sendJson,
-          res,
-          400,
-          err instanceof Error ? err.message : String(err),
-        );
-        return true;
-      }
-
-      const resolvedSystemId = asNonEmptyString(ctx.dag.systemId) ?? systemId;
-      const resolvedMetricGraphId =
-        asNonEmptyString(metricGraph.graphId) ??
-        asNonEmptyString(body.metricGraphId) ??
-        asNonEmptyString(ctx.dag.metricGraphId);
-      const evalId =
-        overall.evalId ||
-        `v4eval_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const createdAt = overall.createdAt || new Date().toISOString();
-      const systemName = ctx.dag.name || resolvedSystemId;
-      const systemVersion = ctx.dag.version || '1.0.0';
-      const sideSummaries: StoredV4EvalSideSummary[] = sides.map((side) => ({
-        side,
-        overallScore: bySide[side]?.overallScore ?? null,
-        rawOverallScore: bySide[side]?.rawOverallScore ?? null,
-        gateVerdict: bySide[side]?.gateVerdict ?? 'PASS',
-        availableWeightRatio: bySide[side]?.availableWeightRatio ?? 0,
-      }));
-      const metricSnapshots = buildV4MetricSnapshots(
-        ctx.dag,
-        overallMetricResult,
-        sideMetricResults,
-        overall,
-        bySide,
-        sides,
-        deps.effectStore,
-      );
-
-      if (body.persist !== false && deps.getEvalStore) {
-        const evalRecord: StoredV4EvalRecord = {
-          evalId,
-          runId: ctx.runId,
-          dataSourceId: ctx.dataSourceId,
-          systemId: resolvedSystemId,
-          systemName,
-          systemVersion,
-          metricGraphId: resolvedMetricGraphId,
-          sides,
-          overallScore: overall.overallScore ?? null,
-          gateVerdict: overall.gateVerdict ?? 'PASS',
-          availableWeightRatio: overall.availableWeightRatio ?? 0,
-          sideSummaries,
-          overall,
-          bySide,
-          metricSnapshots,
-          createdAt,
-        };
-        deps.getEvalStore().saveV4Evaluation(evalRecord);
-      }
-
-      sendJson(res, 200, {
-        ok: true,
-        evalId,
-        createdAt,
-        systemId: resolvedSystemId,
-        systemName,
-        systemVersion,
-        runId: ctx.runId,
-        metricGraphId: resolvedMetricGraphId,
-        sides,
-        sideSummaries,
-        overall,
-        bySide,
-        metricSnapshots,
-      });
+      sendJson(res, 200, result.payload);
       return true;
+    }
+
+    // ─── V4 多变量案对比研究 (Studies) ───
+    if (method === 'POST' && pathname === '/api/v4/studies/scan-dir') {
+      const body = await readJsonBody(req);
+      const parentDir = asNonEmptyString(body.parentDir);
+      if (!parentDir) {
+        sendError(sendJson, res, 400, '必须提供父目录路径 parentDir');
+        return true;
+      }
+      try {
+        const scanned = scanParentDirectoryForCases(parentDir);
+        sendJson(res, 200, { ok: true, ...scanned });
+      } catch (err) {
+        sendError(sendJson, res, 400, err instanceof Error ? err.message : String(err));
+      }
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/api/v4/studies') {
+      const store = deps.getEvalStore?.();
+      if (!store) {
+        sendError(sendJson, res, 503, 'SQLite 存储未就绪');
+        return true;
+      }
+      const limit = Number(new URL(req.url || pathname, 'http://127.0.0.1').searchParams.get('limit') || 50);
+      sendJson(res, 200, { ok: true, studies: store.listV4Studies(limit) });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/v4/studies') {
+      const store = deps.getEvalStore?.();
+      if (!store) {
+        sendError(sendJson, res, 503, 'SQLite 存储未就绪');
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const name = asNonEmptyString(body.name);
+      const systemId = asNonEmptyString(body.systemId);
+      const cases = Array.isArray(body.cases) ? (body.cases as Array<Record<string, unknown>>) : [];
+      if (!name || !systemId || cases.length === 0) {
+        sendError(sendJson, res, 400, '必须提供 name、systemId 与至少 1 个方案 cases');
+        return true;
+      }
+      const studyId = asNonEmptyString(body.studyId) ?? `study_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
+      const baselineCaseId =
+        asNonEmptyString(body.baselineCaseId) ??
+        asNonEmptyString((cases[0] as Record<string, unknown>)?.caseId) ??
+        '';
+      const sysDag = deps.systemDagStore.get(systemId);
+      const saved = store.saveV4Study({
+        studyId,
+        name,
+        description: asNonEmptyString(body.description),
+        systemId,
+        systemName: asNonEmptyString(body.systemName) ?? sysDag?.name,
+        metricGraphId: asNonEmptyString(body.metricGraphId) ?? sysDag?.metricGraphId,
+        targetSide: asNonEmptyString(body.targetSide),
+        baselineCaseId,
+        cases,
+        status: asNonEmptyString(body.status) ?? 'draft',
+      });
+      sendJson(res, 200, { ok: true, study: saved });
+      return true;
+    }
+
+    const studyRunMatch = pathname.match(/^\/api\/v4\/studies\/([^/]+)\/run$/);
+    if (method === 'POST' && studyRunMatch) {
+      const studyId = decodeURIComponent(studyRunMatch[1]);
+      const body = await readJsonBody(req);
+      try {
+        const job = startStudyBatchJob(studyId, deps, {
+          maxRunsPerCase:
+            typeof body.maxRunsPerCase === 'number' && Number.isFinite(body.maxRunsPerCase)
+              ? body.maxRunsPerCase
+              : undefined,
+          forceRefresh: body.forceRefresh === true,
+        });
+        sendJson(res, 200, { ok: true, job });
+      } catch (err) {
+        sendError(sendJson, res, 400, err instanceof Error ? err.message : String(err));
+      }
+      return true;
+    }
+
+    const studyJobMatch = pathname.match(/^\/api\/v4\/studies\/([^/]+)\/job$/);
+    if (method === 'GET' && studyJobMatch) {
+      const studyId = decodeURIComponent(studyJobMatch[1]);
+      const job = getStudyBatchJob(studyId);
+      sendJson(res, 200, { ok: true, job });
+      return true;
+    }
+
+    const studyRankMatch = pathname.match(/^\/api\/v4\/studies\/([^/]+)\/rank$/);
+    if (method === 'POST' && studyRankMatch) {
+      const store = deps.getEvalStore?.();
+      if (!store) {
+        sendError(sendJson, res, 503, 'SQLite 存储未就绪');
+        return true;
+      }
+      const studyId = decodeURIComponent(studyRankMatch[1]);
+      const study = store.getV4Study(studyId);
+      if (!study || !study.comparison) {
+        sendError(sendJson, res, 404, `未找到已完成对比计算的 Study: ${studyId}`);
+        return true;
+      }
+      const body = await readJsonBody(req);
+      const rankMethod = body.method === 'vikor' ? 'vikor' : 'topsis';
+      const vWeight = typeof body.v === 'number' && Number.isFinite(body.v) ? body.v : 0.5;
+      const cmp = study.comparison as {
+        overviewCards?: Array<{ caseId: string; caseName: string; isBaseline?: boolean }>;
+        diffMatrix?: Array<{
+          nodeId: string;
+          label: string;
+          nodeType: string;
+          cells: Record<string, { stats?: { mean: number } | null }>;
+        }>;
+      };
+      const cards = cmp.overviewCards ?? [];
+      if (cards.length < 2) {
+        sendError(sendJson, res, 400, '至少需要 2 个有效方案才能执行 TOPSIS / VIKOR 综合排序（Fail-Closed）');
+        return true;
+      }
+      const diffRows = cmp.diffMatrix ?? [];
+      let candidateRows = diffRows.filter(
+        (r) =>
+          r.nodeType === 'domain' &&
+          cards.every((c) => typeof r.cells[c.caseId]?.stats?.mean === 'number'),
+      );
+      if (candidateRows.length === 0) {
+        candidateRows = diffRows.filter(
+          (r) =>
+            r.nodeType === 'effect' &&
+            cards.every((c) => typeof r.cells[c.caseId]?.stats?.mean === 'number'),
+        );
+      }
+      if (candidateRows.length === 0) {
+        sendError(sendJson, res, 400, '缺少所有方案均有效的公共评估维度，无法构造决策矩阵（Fail-Closed）');
+        return true;
+      }
+      const alternatives = cards.map((c) => c.caseName);
+      const criteria = candidateRows.map((r) => r.label);
+      const weights = candidateRows.map(() => 1 / candidateRows.length);
+      const directions = candidateRows.map(() => 'larger_is_better' as const);
+      const matrix = cards.map((c) =>
+        candidateRows.map((r) => Number(r.cells[c.caseId]?.stats?.mean ?? 0)),
+      );
+      try {
+        const result =
+          rankMethod === 'vikor'
+            ? await computeVikorRank({ alternatives, matrix, weights, directions, v: vWeight })
+            : await computeTopsisRank({ alternatives, matrix, weights, directions });
+        sendJson(res, 200, {
+          ok: true,
+          studyId,
+          method: rankMethod,
+          criteria,
+          alternatives,
+          result,
+        });
+      } catch (err) {
+        sendError(sendJson, res, 500, err instanceof Error ? err.message : String(err));
+      }
+      return true;
+    }
+
+    const studyReportMatch = pathname.match(/^\/api\/v4\/studies\/([^/]+)\/report$/);
+    if (method === 'GET' && studyReportMatch) {
+      const store = deps.getEvalStore?.();
+      if (!store) {
+        sendError(sendJson, res, 503, 'SQLite 存储未就绪');
+        return true;
+      }
+      const studyId = decodeURIComponent(studyReportMatch[1]);
+      const study = store.getV4Study(studyId);
+      if (!study) {
+        sendError(sendJson, res, 404, `未找到 Study: ${studyId}`);
+        return true;
+      }
+      const md =
+        typeof study.comparison?.markdownReport === 'string'
+          ? study.comparison.markdownReport
+          : `# ${study.name}\n\n尚未完成批量评估。`;
+      if (new URL(req.url || pathname, 'http://127.0.0.1').searchParams.get('format') === 'markdown') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${studyId}.md"`);
+        res.end(md);
+        return true;
+      }
+      sendJson(res, 200, { ok: true, studyId, markdown: md });
+      return true;
+    }
+
+    const studyItemMatch = pathname.match(/^\/api\/v4\/studies\/([^/]+)$/);
+    if (studyItemMatch) {
+      const store = deps.getEvalStore?.();
+      if (!store) {
+        sendError(sendJson, res, 503, 'SQLite 存储未就绪');
+        return true;
+      }
+      const studyId = decodeURIComponent(studyItemMatch[1]);
+      if (method === 'GET') {
+        const study = store.getV4Study(studyId);
+        if (!study) {
+          sendError(sendJson, res, 404, `未找到 Study: ${studyId}`);
+          return true;
+        }
+        sendJson(res, 200, { ok: true, study });
+        return true;
+      }
+      if (method === 'DELETE') {
+        const deleted = store.deleteV4Study(studyId);
+        sendJson(res, 200, { ok: true, deleted, studyId });
+        return true;
+      }
     }
 
     if (method === 'POST' && pathname === '/api/v4/system-dags/draft-nl') {

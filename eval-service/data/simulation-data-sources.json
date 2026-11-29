@@ -36,6 +36,24 @@
       "scenarioName": "bs_frames_sample.jsonl",
       "createdAt": "2026-11-17T13:28:31.551Z",
       "updatedAt": "2026-11-27T13:13:29.349Z"
+    },
+    {
+      "id": "ds_mx1vpzp5",
+      "name": "航母侦歼",
+      "kind": "csv_dir",
+      "path": "G:\\Eventexport\\航母侦歼",
+      "enabled": true,
+      "createdAt": "2026-11-29T13:32:54.141Z",
+      "updatedAt": "2026-11-29T13:32:54.141Z"
+    },
+    {
+      "id": "ds_mc_test",
+      "name": "航母侦歼",
+      "kind": "csv_dir",
+      "path": "C:\\Users\\zhaoyan\\AppData\\Local\\Temp\\f1-mc-active-LM40hH",
+      "enabled": true,
+      "createdAt": "2026-11-29T15:02:07.413Z",
+      "updatedAt": "2026-11-29T15:06:07.572Z"
     }
   ]
 }

@@ -1,5 +1,5 @@
 /**
- * V4 资产一致性与契约闭合回归测试 (Module 1 §1.4)
+ * V4 资产一致性与契约闭合回归测试
  *
  * 强制校验：
  * 1. 所有内置 System DAG 通过 validateSystemDag，所有 metric_proxy 存在于绑定 MetricGraph，所有 effect/gate 存在于 EffectStore；

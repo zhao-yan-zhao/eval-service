@@ -350,7 +350,7 @@ test('V4 SQLite Store: 旧版 V2 库升级至 schema_version 4.0.0 时自动备�
   }
 });
 
-test('Phase 2b Stores: EffectStore / SystemDagStore / ComponentRegistryStore / V4OperatorStore 绑定 SQLite、rebindSqliteStore 与空白库隔离', () => {
+test('V4 Stores: EffectStore / SystemDagStore / ComponentRegistryStore / V4OperatorStore 绑定 SQLite、rebindSqliteStore 与空白库隔离', () => {
   const dbMain = new EvalSqliteStore(':memory:', { autoSeed: false });
   const dbBlank = new EvalSqliteStore(':memory:', { autoSeed: false });
   dbBlank.setMeta('is_blank', '1');

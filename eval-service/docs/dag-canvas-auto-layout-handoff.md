@@ -448,8 +448,8 @@ npx --prefix eval-service tsx --test eval-service/tests/dag-layout.test.ts
 npm --prefix eval-service run build:ui
 
 # 3. 运行二库/三库 V4 集成测试
-npx --prefix eval-service tsx --test eval-service/tests/v4-metric-and-routes.test.ts eval-service/tests/v4-wave3-integration.test.ts
+npx --prefix eval-service tsx --test eval-service/tests/v4-metric-and-routes.test.ts eval-service/tests/v4-integration.test.ts
 
 # 4. 运行端到端浏览器验证
-npx --prefix eval-service tsx --test eval-service/tests/stage5-ui-e2e.test.ts
+npx --prefix eval-service tsx --test eval-service/tests/ui-e2e.test.ts
 ```

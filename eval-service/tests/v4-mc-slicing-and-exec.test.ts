@@ -11,8 +11,8 @@ import {
   disposeDefaultPythonWorkerPool,
 } from '../src/engine/python-worker.ts';
 import { V4OperatorExecutionService } from '../src/operators/v4/execution-service.ts';
-import { V4_OPERATORS_PART1 } from '../src/operators/v4/scripts-part1.ts';
-import { V4_OPERATORS_PART2 } from '../src/operators/v4/scripts-part2.ts';
+import { V4_MISSION_COMBAT_COST_OPERATORS } from '../src/operators/v4/mission-combat-cost.ts';
+import { V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS } from '../src/operators/v4/isr-c2-ew-air-defense.ts';
 import { V4OperatorStore } from '../src/operators/v4/store.ts';
 import { runV4Operator, runV4OperatorDag } from '../src/operators/v4/v4-operator-runner.ts';
 
@@ -265,15 +265,15 @@ output_df = pd.DataFrame([{
     assert.equal(dagRepeat.cacheMisses, 0);
 
     // Builtin V4 operator (weapon.platform_launch_status) automatically gets isolated per run without code changes
-    const launchSpec = V4_OPERATORS_PART1.find((s) => s.id === 'weapon.platform_launch_status')!;
-    const launchRun1 = await runV4Operator(launchSpec, V4_OPERATORS_PART1, {
+    const launchSpec = V4_MISSION_COMBAT_COST_OPERATORS.find((s) => s.id === 'weapon.platform_launch_status')!;
+    const launchRun1 = await runV4Operator(launchSpec, V4_MISSION_COMBAT_COST_OPERATORS, {
       runId: 'mc_builtin_test',
       csvDir,
       targetTimelineId: 'TL-RUN-1',
       cache,
       pythonPool: pool,
     });
-    const launchRun2 = await runV4Operator(launchSpec, V4_OPERATORS_PART1, {
+    const launchRun2 = await runV4Operator(launchSpec, V4_MISSION_COMBAT_COST_OPERATORS, {
       runId: 'mc_builtin_test',
       csvDir,
       targetTimelineId: 'TL-RUN-2',
@@ -357,9 +357,9 @@ output_df = pd.DataFrame([{
     assert.equal(row.idxDelta, 86400);
     assert.equal(row.emptyLen, 0);
 
-    // 2b. End-to-end check on real Part 1 & Part 2 operators with cross-day C# TimeSpan timestamps
-    const strikeOp = V4_OPERATORS_PART1.find((s) => s.id === 'strike.single_mission_metrics')!;
-    const strikeRes = await runV4Operator(strikeOp, V4_OPERATORS_PART1, {
+    // 2b. End-to-end check on real mission/combat & ISR operators with cross-day C# TimeSpan timestamps
+    const strikeOp = V4_MISSION_COMBAT_COST_OPERATORS.find((s) => s.id === 'strike.single_mission_metrics')!;
+    const strikeRes = await runV4Operator(strikeOp, V4_MISSION_COMBAT_COST_OPERATORS, {
       runId: 'cross_day_strike',
       pythonPool: pool,
       inputDfDict: {
@@ -381,8 +381,8 @@ output_df = pd.DataFrame([{
     assert.equal(strikeRes.status, 'valid', strikeRes.missingDataReason);
     assert.equal(strikeRes.dataset?.rows[0]['持续时间'], 10);
 
-    const idtOp = V4_OPERATORS_PART2.find((s) => s.id === 'isr.identification_latency')!;
-    const idtRes = await runV4Operator(idtOp, V4_OPERATORS_PART2, {
+    const idtOp = V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS.find((s) => s.id === 'isr.identification_latency')!;
+    const idtRes = await runV4Operator(idtOp, V4_ISR_C2_EW_AIR_DEFENSE_OPERATORS, {
       runId: 'cross_day_idt',
       pythonPool: pool,
       inputDfDict: {

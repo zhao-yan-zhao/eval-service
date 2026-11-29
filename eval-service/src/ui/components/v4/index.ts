@@ -15,3 +15,4 @@ export {
   type UnifiedAssetOption,
   type UnifiedAssetSelectorProps,
 } from './UnifiedAssetSelector.tsx';
+export { StudyCompareWorkbench } from './StudyCompareWorkbench.tsx';

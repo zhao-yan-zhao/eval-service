@@ -1429,10 +1429,25 @@ export async function createEvalApp(deps?: EvalServerDeps) {
       if (req.method === 'GET' && pathname === '/api/data-sources') {
         const knownRunIds = new Set<string>((sqliteStore.listRuns() as Array<{ runId: string }>).map((r) => r.runId));
         const activeSourceId = dataSourceStore.getActiveSourceId();
+        const baseRunId = dataSourceStore.resolveRunIdForSource(activeSourceId);
+        let activeRunId = baseRunId;
+        if (!knownRunIds.has(baseRunId)) {
+          const mcPrefix = `${baseRunId}__mc_`;
+          const mcRuns = Array.from(knownRunIds)
+            .filter((id) => id.startsWith(mcPrefix))
+            .sort((a, b) => {
+              const na = Number.parseInt(a.slice(mcPrefix.length), 10);
+              const nb = Number.parseInt(b.slice(mcPrefix.length), 10);
+              return (Number.isFinite(na) ? na : Number.MAX_SAFE_INTEGER) - (Number.isFinite(nb) ? nb : Number.MAX_SAFE_INTEGER);
+            });
+          if (mcRuns.length > 0) {
+            activeRunId = mcRuns[0];
+          }
+        }
         sendJson(res, 200, {
           ok: true,
           activeSourceId,
-          activeRunId: dataSourceStore.resolveRunIdForSource(activeSourceId),
+          activeRunId,
           dataSources: dataSourceStore.listAll(knownRunIds),
         });
         return;
@@ -1456,12 +1471,75 @@ export async function createEvalApp(deps?: EvalServerDeps) {
             return;
           }
           dataSourceStore.setActiveSourceId(ds.id);
+
+          if (ds.kind === 'csv_dir') {
+            const disc = discoverCsvDirectoryRuns(resolvedPath);
+            if (disc.runs.length > 1) {
+              const importedRuns: Array<{ runId: string; timelineId: string; mcRun: number }> = [];
+              for (let idx = 0; idx < disc.runs.length; idx += 1) {
+                const r = disc.runs[idx];
+                const mcNum = r.mcRun ?? idx + 1;
+                const mcRunId = dataSourceStore.resolveRunIdForSource(ds.id, mcNum);
+                if (!sqliteStore.getRunSituation(mcRunId)) {
+                  const sit = buildLightweightCsvRunModel(resolvedPath, {
+                    runId: mcRunId,
+                    targetTimelineId: r.timelineId,
+                    mcRun: mcNum,
+                    monteCarloId: r.monteCarloId ?? disc.monteCarloId,
+                    scenarioName: `${ds.name || ds.scenarioName || r.scenarioName || ds.id} [MC #${mcNum}]`,
+                    scenarioPath: ds.path,
+                  });
+                  sqliteStore.saveSituationRunMetadata(sit);
+                }
+                importedRuns.push({
+                  runId: mcRunId,
+                  timelineId: r.timelineId,
+                  mcRun: mcNum,
+                });
+              }
+              const activeRunId = importedRuns[0].runId;
+              const knownRunIds = new Set<string>(
+                (sqliteStore.listRuns() as Array<{ runId: string }>).map((r) => r.runId),
+              );
+              sendJson(res, 200, {
+                ok: true,
+                activeSourceId: ds.id,
+                runId: activeRunId,
+                isMonteCarlo: true,
+                monteCarloId: disc.monteCarloId,
+                importedRunCount: importedRuns.length,
+                dataSources: dataSourceStore.listAll(knownRunIds),
+              });
+              return;
+            }
+
+            const runId = dataSourceStore.resolveRunIdForSource(ds.id);
+            if (!sqliteStore.getRunSituation(runId)) {
+              const singleTimelineId = disc.runs.length === 1 ? disc.runs[0]?.timelineId : undefined;
+              const situation = await buildSituationModel({
+                runId,
+                csvDir: resolvedPath,
+                ...(singleTimelineId ? { targetTimelineId: singleTimelineId } : {}),
+                scenarioPath: ds.path,
+              });
+              situation.scenarioName = ds.name || ds.scenarioName || situation.scenarioName;
+              sqliteStore.saveSituationRun(situation);
+            }
+            const knownRunIds = new Set<string>(
+              (sqliteStore.listRuns() as Array<{ runId: string }>).map((r) => r.runId),
+            );
+            sendJson(res, 200, {
+              ok: true,
+              activeSourceId: ds.id,
+              runId,
+              dataSources: dataSourceStore.listAll(knownRunIds),
+            });
+            return;
+          }
+
           const runId = dataSourceStore.resolveRunIdForSource(ds.id);
           if (!sqliteStore.getRunSituation(runId)) {
-            const situation =
-              ds.kind === 'csv_dir'
-                ? await buildSituationModel({ runId, csvDir: resolvedPath, scenarioPath: ds.path })
-                : await buildSituationModel({ runId, jsonlFile: resolvedPath, scenarioPath: ds.path });
+            const situation = await buildSituationModel({ runId, jsonlFile: resolvedPath, scenarioPath: ds.path });
             situation.scenarioName = ds.name || ds.scenarioName || situation.scenarioName;
             sqliteStore.saveSituationRun(situation);
           }

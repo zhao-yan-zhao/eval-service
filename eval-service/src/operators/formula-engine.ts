@@ -1,6 +1,6 @@
 /**
  * LibFormula AST 解析与求值引擎（零 eval / 零 new Function）
- * 满足 Stage 10 算子流水线核心契约：
+ * 算子流水线核心契约：
  * 1. 运算符支持：+ - * / ^ (幂) = <> != < <= > >= & (文本拼接) 括号 () 分隔符 , ;
  * 2. 字面量支持：数字、双引号/单引号字符串、布尔值 TRUE/FALSE、NULL
  * 3. 函数库（四类完整覆盖）：
@@ -1263,7 +1263,7 @@ export function validateFormula(
 }
 
 /**
- * Stage 9 向后兼容接口：校验公式语法
+ * 向后兼容接口：校验公式语法
  */
 export function validateFormulaSyntax(expression: string, declaredAliases: string[]): string[] {
   const res = validateFormula(expression, declaredAliases);
@@ -1271,7 +1271,7 @@ export function validateFormulaSyntax(expression: string, declaredAliases: strin
 }
 
 /**
- * Stage 9 向后兼容接口：单行纯数值表达式求值
+ * 向后兼容接口：单行纯数值表达式求值
  */
 export function evaluateFormulaExpression(
   expression: string,

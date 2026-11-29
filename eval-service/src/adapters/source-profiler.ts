@@ -1,5 +1,5 @@
 /**
- * Stage 7 离线仿真产物（EventExporter CSV 与 BS JSONL 帧流）只读剖析器
+ * 离线仿真产物（EventExporter CSV 与 BS JSONL 帧流）只读剖析器
  * - 零写盘、零复制原始大文件进 eval.db
  * - 与 sim-output-fields/schemas/f1-output-catalog.json（44 类标准导出事件 + 7 族 BS 路径）实时逐表/逐帧对照
  * - 所有文件名匹配仅限已发现目录列表，绝不拼接未校验路径参数

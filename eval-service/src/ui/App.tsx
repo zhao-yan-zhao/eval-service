@@ -19,7 +19,7 @@ import {
   type StoredRunSummary,
   type V4OperatorItem,
 } from './api.ts';
-import { CockpitView } from './components/CockpitView.tsx';
+import { UnifiedCockpitView } from './components/cockpit/UnifiedCockpitView.tsx';
 import { DataExplorerView } from './components/DataExplorerView.tsx';
 import { OperatorLibraryView } from './components/OperatorLibraryView.tsx';
 import { RealtimeMonitorView } from './components/RealtimeMonitorView.tsx';
@@ -289,11 +289,13 @@ export function App() {
               hidden={activeTab !== 'cockpit'}
             >
               <ErrorBoundary fallbackTitle="评估总览驾驶舱渲染异常">
-                <CockpitView
+                <UnifiedCockpitView
                   runs={runs}
                   selectedRunId={selectedRunId}
                   activeSourceId={activeSourceId}
+                  systems={systems}
                   onSelectRun={setSelectedRunId}
+                  onRefreshAll={() => void loadAll()}
                   onOpenV4SystemCanvas={() => setActiveTab('systems')}
                   onNavigateToTab={(tab, targetId) => {
                     setActiveTab(tab);

@@ -1,6 +1,6 @@
 /**
  * 跨行分组聚合引擎 (Streaming Single-Pass Hash Aggregator)
- * 满足 Stage 11 算子流水线核心契约：
+ * 算子流水线核心契约：
  * 1. 复合主键哈希分组 (Composite groupKeys hashing)
  * 2. 全表标量聚合 (groupKeys 为空时 N -> 1 纯标量归约)
  * 3. 统计方法全量支持：
