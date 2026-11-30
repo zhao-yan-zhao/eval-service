@@ -169,7 +169,7 @@ export function CreateOperatorModal({
         domainTag: catMeta.domainTag,
         description:
           description.trim() ||
-          `【${trimmedName}】自定义 V4 算子，专注底表清洗与二维事实表 (TableDataset) 产出。`,
+          `自定义算子：${trimmedName}`,
         layer: 'fact',
         engineKind,
         requiredTables: ['WeaponFired'],
@@ -285,9 +285,9 @@ export function CreateOperatorModal({
               <Plus className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-slate-100">新建自定义 V4 评估算子</h2>
+              <h2 className="text-base font-bold text-slate-100">新建自定义算子</h2>
               <span className="text-xs text-slate-400">
-                注册新特征计算算子（存入 V4 SQLite 算子库），支持在画布中编排多节点流水线
+                新建算子并保存到本地算子库，支持在画布中编排多节点流水线
               </span>
             </div>
           </div>
@@ -412,7 +412,7 @@ export function CreateOperatorModal({
               className="h-4 w-4 rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
             />
             <label htmlFor="initPipelineCheckbox" className="text-xs text-slate-300 cursor-pointer">
-              <strong>自动初始化标准流水线拓扑</strong>：自动生成 [表输入 ➔ 核心计算 ➔ 二维表输出] 3 节点标准编排。
+              <strong>初始化默认流水线</strong>：自动生成「表输入 → 核心计算 → 输出」3 节点模板。
             </label>
           </div>
         </div>

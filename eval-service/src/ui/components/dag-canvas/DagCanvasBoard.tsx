@@ -367,7 +367,8 @@ export function DagCanvasBoard({
 
   // 计算可折叠判断集合 & 权重和检验汇总
   const { collapsibleNodeIds, weightSummaryMap, imbalancedTargetIds } = useMemo(() => {
-    const outCounts = new Map<string, number>();
+    const outTargetsBySource = new Map<string, Set<string>>();
+    const inSourcesByTarget = new Map<string, string[]>();
     const groupCounts = new Map<string, number>();
     const parentGroupSet = new Set<string>();
 
@@ -381,7 +382,14 @@ export function DagCanvasBoard({
     }
     for (const e of edges) {
       if (e.isVirtualCollapsed) continue;
-      outCounts.set(e.sourceNodeId, (outCounts.get(e.sourceNodeId) ?? 0) + 1);
+      if (!outTargetsBySource.has(e.sourceNodeId)) {
+        outTargetsBySource.set(e.sourceNodeId, new Set());
+      }
+      outTargetsBySource.get(e.sourceNodeId)!.add(e.targetNodeId);
+      if (!inSourcesByTarget.has(e.targetNodeId)) {
+        inSourcesByTarget.set(e.targetNodeId, []);
+      }
+      inSourcesByTarget.get(e.targetNodeId)!.push(e.sourceNodeId);
     }
 
     const collapsible = new Set<string>();
@@ -390,8 +398,11 @@ export function DagCanvasBoard({
     const imbalancedIds: string[] = [];
 
     for (const n of nodes) {
+      const hasExclusiveUpstream = (inSourcesByTarget.get(n.id) ?? []).some(
+        (srcId) => (outTargetsBySource.get(srcId)?.size ?? 0) <= 1,
+      );
       if (
-        (outCounts.get(n.id) ?? 0) > 0 ||
+        hasExclusiveUpstream ||
         parentGroupSet.has(n.id) ||
         (n.groupId && (groupCounts.get(n.groupId) ?? 0) > 1) ||
         n.collapsed
@@ -481,17 +492,19 @@ export function DagCanvasBoard({
       reservedRightWidth > 0 && rect.width > reservedRightWidth + 240
         ? Math.max(rect.width - reservedRightWidth, 260)
         : rect.width;
+    const effectiveHeight = Math.max(rect.height - 48, 160);
 
-    const graphWidth = Math.max(maxX - minX + padding * 2, 120);
-    const graphHeight = Math.max(maxY - minY + padding * 2, 120);
+    const fitPad = Math.max(padding, 84);
+    const graphWidth = Math.max(maxX - minX + fitPad * 2, 120);
+    const graphHeight = Math.max(maxY - minY + fitPad * 2, 120);
     const scaleX = effectiveWidth / graphWidth;
-    const scaleY = rect.height / graphHeight;
+    const scaleY = effectiveHeight / graphHeight;
     const nextZoom = Math.min(Math.max(Math.min(scaleX, scaleY), MIN_ZOOM), 1.2);
 
     const centerX = (minX + maxX) / 2;
     const centerY = (minY + maxY) / 2;
     const nextPanX = effectiveWidth / 2 - centerX * nextZoom;
-    const nextPanY = rect.height / 2 - centerY * nextZoom;
+    const nextPanY = effectiveHeight / 2 - centerY * nextZoom;
 
     setViewport({
       panX: Math.round(nextPanX),
@@ -1585,9 +1598,9 @@ export function DagCanvasBoard({
             </button>
           </div>
 
-          {/* 右下角可折叠小地图 */}
+          {/* 右下角可折叠小地图（置于控制岛上方，避免遮挡小地图开关按钮） */}
           {minimapOpen && visibleNodes.length > 0 && (
-            <div className="pointer-events-none absolute right-3 bottom-3 z-30">
+            <div className="pointer-events-none absolute right-3 bottom-14 z-20">
               <DagMinimap
                 nodes={visibleNodes}
                 edges={visibleEdges}

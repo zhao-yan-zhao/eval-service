@@ -5,6 +5,7 @@ import {
   DEFAULT_DAG_NODE_HEIGHT,
   computeIncomingWeightSummary,
   computeLineageNodeIds,
+  computeVisibleDagSubgraph,
   normalizeIncomingEdgeWeights,
 } from '../src/ui/components/dag-canvas/types.ts';
 import {
@@ -170,4 +171,62 @@ test('dag-canvas: normalizeIncomingEdgeWeights balances proportional and all-zer
   const sum2 = computeIncomingWeightSummary('root', balanced2);
   assert.equal(sum2.isBalanced, true);
   assert.ok(Math.abs(sum2.sum - 1.0) <= 1e-4);
+});
+
+test('dag-canvas: computeVisibleDagSubgraph collapses exclusive upstream subgraph while preserving downstream and shared branches', () => {
+  const nodes: DagCanvasNode[] = [
+    makeDagNode('px_patrol', 60, 60),
+    makeDagNode('px_shared', 60, 200),
+    makeDagNode('ef_sub', 320, 60),
+    { ...makeDagNode('ef_patrol', 580, 60), collapsed: true },
+    makeDagNode('ef_other', 580, 200),
+    makeDagNode('ef_terminal', 840, 120),
+  ];
+  const edges: DagCanvasEdge[] = [
+    { id: 'e1', sourceNodeId: 'px_patrol', targetNodeId: 'ef_sub' },
+    { id: 'e2', sourceNodeId: 'px_shared', targetNodeId: 'ef_sub' },
+    { id: 'e3', sourceNodeId: 'ef_sub', targetNodeId: 'ef_patrol' },
+    { id: 'e4', sourceNodeId: 'px_shared', targetNodeId: 'ef_other' },
+    { id: 'e5', sourceNodeId: 'ef_patrol', targetNodeId: 'ef_terminal' },
+    { id: 'e6', sourceNodeId: 'ef_other', targetNodeId: 'ef_terminal' },
+  ];
+
+  const res = computeVisibleDagSubgraph(nodes, edges);
+
+  // 独占上游 px_patrol 与 ef_sub 被折叠进 ef_patrol；跨分支共享节点 px_shared 与下游 ef_terminal 保持可见
+  assert.equal(res.hiddenNodeIds.has('px_patrol'), true);
+  assert.equal(res.hiddenNodeIds.has('ef_sub'), true);
+  assert.equal(res.hiddenNodeIds.has('px_shared'), false);
+  assert.equal(res.hiddenNodeIds.has('ef_patrol'), false);
+  assert.equal(res.hiddenNodeIds.has('ef_terminal'), false);
+  assert.equal(res.collapsedCountByNodeId.get('ef_patrol'), 2);
+  assert.equal(res.collapsedAnchorByHiddenId.get('px_patrol'), 'ef_patrol');
+  assert.equal(res.collapsedAnchorByHiddenId.get('ef_sub'), 'ef_patrol');
+
+  // 跨分支可见节点 px_shared -> 被折叠子图内部 ef_sub 应生成虚拟桥接边 px_shared -> ef_patrol
+  const bridge = res.visibleEdges.find((e) => e.isVirtualCollapsed);
+  assert.ok(bridge);
+  assert.equal(bridge.sourceNodeId, 'px_shared');
+  assert.equal(bridge.targetNodeId, 'ef_patrol');
+  // ef_patrol 自身的下游输出边 ef_patrol -> ef_terminal 保持完整可见
+  assert.ok(
+    res.visibleEdges.some((e) => !e.isVirtualCollapsed && e.sourceNodeId === 'ef_patrol' && e.targetNodeId === 'ef_terminal'),
+  );
+});
+
+test('dag-canvas: computeVisibleDagSubgraph processes nested collapses in reverse topological order', () => {
+  const nodes: DagCanvasNode[] = [
+    makeDagNode('n1', 60, 60),
+    { ...makeDagNode('n2', 320, 60), collapsed: true },
+    { ...makeDagNode('n3', 580, 60), collapsed: true },
+  ];
+  const edges: DagCanvasEdge[] = [
+    { id: 'e1', sourceNodeId: 'n1', targetNodeId: 'n2' },
+    { id: 'e2', sourceNodeId: 'n2', targetNodeId: 'n3' },
+  ];
+
+  const res = computeVisibleDagSubgraph(nodes, edges);
+  assert.deepEqual(Array.from(res.hiddenNodeIds).sort(), ['n1', 'n2']);
+  assert.equal(res.collapsedCountByNodeId.get('n3'), 2);
+  assert.deepEqual(res.visibleNodes.map((n) => n.id), ['n3']);
 });

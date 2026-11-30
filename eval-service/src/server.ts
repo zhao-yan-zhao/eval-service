@@ -10,6 +10,9 @@ import {
 } from './adapters/sqlite-store.ts';
 import {
   DataSourceStore,
+  discoverLocalSimulationSources,
+  isEphemeralTempPath,
+  pickLocalSimulationPath,
   probeSimulationPath,
   resolvePhysicalPath,
   type SimulationDataSource,
@@ -64,7 +67,10 @@ import {
 } from './operators/v4/index.ts';
 import { V4OperatorStore } from './operators/v4/store.ts';
 import { RealtimeMonitor } from './realtime/monitor.ts';
+import { handleLiveSessionsRequest } from './realtime/live-sessions-route.ts';
 import { SystemDagStore } from './systems/system-dag-store.ts';
+import { createV5Service } from './v5/v5-service.ts';
+import { handleV5ApiRequest } from './v5/v5-routes.ts';
 
 const EVAL_SERVICE_ROOT = path.resolve(import.meta.dirname, '..');
 const REPO_ROOT = path.resolve(EVAL_SERVICE_ROOT, '..');
@@ -438,6 +444,40 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     listComponents: () => componentStore.list(),
     resolveCsvDir: resolveV4CsvDir,
     getEvalStore: () => sqliteStore,
+    syncDataSource: (input) => {
+      const rawDir = input.dirPath?.trim();
+      if (!rawDir) return undefined;
+      let targetDir = resolvePhysicalPath(rawDir);
+      const strippedParent = targetDir.replace(/[\\/]EventExport_CSV[\\/]?$/i, '');
+      if (strippedParent && strippedParent !== targetDir && fs.existsSync(strippedParent)) {
+        targetDir = strippedParent;
+      }
+      if (!fs.existsSync(targetDir)) return undefined;
+      if (!deps?.dataSourcesPath && isEphemeralTempPath(targetDir)) {
+        return undefined;
+      }
+      const existing = dataSourceStore.findByPath(targetDir);
+      let sourceId = existing?.id;
+      if (!existing) {
+        const normKey = path.resolve(targetDir).toLowerCase();
+        const hash = crypto.createHash('sha1').update(normKey).digest('hex').slice(0, 10);
+        const saved = dataSourceStore.upsert({
+          id: `study_ds_${hash}`,
+          name: input.name || path.basename(targetDir),
+          kind: 'csv_dir',
+          path: targetDir,
+          description: input.description ?? '由评估总览扫描/对比研究自动同步挂载',
+          isBuiltin: false,
+          enabled: true,
+          scenarioName: input.name || path.basename(targetDir),
+        });
+        sourceId = saved.id;
+      }
+      if (input.setActive && sourceId) {
+        dataSourceStore.setActiveSourceId(sourceId);
+      }
+      return sourceId;
+    },
     runOperator: async (operatorId, body) => {
       const runId =
         typeof body.runId === 'string' && body.runId.trim() ? body.runId.trim() : 'default_v4_run';
@@ -482,6 +522,20 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     },
   };
 
+  // ─── V5 F1-AI 双向桥接（异步 ingest / jobs / summary / compare）───
+  const v5Service = createV5Service({
+    store: sqliteStore,
+    v4RouteDeps,
+    publicBaseUrl:
+      (process.env.EVAL_SERVICE_PUBLIC_URL ?? '').trim() ||
+      `http://127.0.0.1:${process.env.PORT ?? 7280}`,
+  });
+  try {
+    v5Service.recoverInterruptedJobs();
+  } catch (err) {
+    console.warn('[eval-service] v5 interrupted job recovery failed:', err);
+  }
+
   async function ensureSeedData(force = false): Promise<void> {
     if (force || sqliteStore.listRuns().length === 0) {
       if (fs.existsSync(BUILTIN_SAMPLES.gj11CsvDir) && (!sqliteStore.getRunSituation('gj11_pl15_bvr_real') || force)) {
@@ -502,21 +556,6 @@ export async function createEvalApp(deps?: EvalServerDeps) {
         });
         bsSit.scenarioName = 'BS 状态帧基准集群样例 (bs-frames-sample.jsonl)';
         sqliteStore.saveSituationRun(bsSit);
-      }
-    }
-
-    // 自动感知 55所实景导出数据 (若宿主磁盘存在且尚未入库，且非单元/端到端测试套件环境下自动种子化导入)
-    const taihaiPath = BUILTIN_SAMPLES.taihaiCsvDir;
-    const isTest = Boolean(process.env.NODE_TEST_CONTEXT || process.env.VITEST || process.env.NODE_ENV === 'test');
-    if (!isTest && fs.existsSync(taihaiPath) && !sqliteStore.getRunSituation('55th_taihai_csv')) {
-      const taihaiSit = await buildSituationModel({
-        runId: '55th_taihai_csv',
-        csvDir: taihaiPath,
-        scenarioPath: taihaiPath,
-      }).catch(() => null);
-      if (taihaiSit) {
-        taihaiSit.scenarioName = '55所台海场景实测 (EventExport_CSV)';
-        sqliteStore.saveSituationRun(taihaiSit);
       }
     }
   }
@@ -679,6 +718,19 @@ export async function createEvalApp(deps?: EvalServerDeps) {
       }
 
       // ─── 数据库解耦管理接口（算子库归算子库，想定数据归想定数据） ───
+      // ─── V5 F1-AI 双向桥接（异步 ingest / jobs / summary / compare）───
+      if (pathname.startsWith('/api/v5')) {
+        const handled = await handleV5ApiRequest(
+          req,
+          res,
+          pathname,
+          readJsonBody,
+          sendJson,
+          v5Service,
+        );
+        if (handled) return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/db/current') {
         sendJson(res, 200, {
           ok: true,
@@ -1427,7 +1479,43 @@ export async function createEvalApp(deps?: EvalServerDeps) {
 
       // ─── 仿真数据源与测试目录配置 API ───
       if (req.method === 'GET' && pathname === '/api/data-sources') {
-        const knownRunIds = new Set<string>((sqliteStore.listRuns() as Array<{ runId: string }>).map((r) => r.runId));
+        const allRuns = sqliteStore.listRuns() as Array<{
+          runId: string;
+          scenarioName?: string;
+          scenarioPath?: string;
+        }>;
+        const knownRunIds = new Set<string>(allRuns.map((r) => r.runId));
+        const knownRunPaths = new Map<string, string>();
+        for (const r of allRuns) {
+          if (!r.scenarioPath) continue;
+          const rawPath = r.scenarioPath.trim();
+          if (!rawPath) continue;
+          const resolved = resolvePhysicalPath(rawPath);
+          const fullKey = path.resolve(resolved).toLowerCase();
+          const caseKey = fullKey.replace(/[\\/]eventexport_csv[\\/]?$/i, '').replace(/[\\/]+$/, '');
+          if (!knownRunPaths.has(fullKey)) knownRunPaths.set(fullKey, r.runId);
+          if (caseKey && !knownRunPaths.has(caseKey)) knownRunPaths.set(caseKey, r.runId);
+
+          if ((!deps?.dataSourcesPath && isEphemeralTempPath(resolved)) || !fs.existsSync(resolved)) {
+            continue;
+          }
+          try {
+            if (!fs.statSync(resolved).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          if (!dataSourceStore.findByPath(resolved)) {
+            const strippedName = (r.scenarioName || path.basename(resolved))
+              .replace(/\s*\[MC\s*#?\d+\]\s*$/i, '')
+              .replace(/\s*第\s*\d+\s*局\s*$/i, '')
+              .trim();
+            v4RouteDeps.syncDataSource?.({
+              dirPath: resolved,
+              name: strippedName || path.basename(resolved),
+              setActive: false,
+            });
+          }
+        }
         const activeSourceId = dataSourceStore.getActiveSourceId();
         const baseRunId = dataSourceStore.resolveRunIdForSource(activeSourceId);
         let activeRunId = baseRunId;
@@ -1448,7 +1536,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           ok: true,
           activeSourceId,
           activeRunId,
-          dataSources: dataSourceStore.listAll(knownRunIds),
+          dataSources: dataSourceStore.listAll(knownRunIds, knownRunPaths),
         });
         return;
       }
@@ -1561,6 +1649,42 @@ export async function createEvalApp(deps?: EvalServerDeps) {
           const body = await readJsonBody<{ path: string; sourceId?: string }>(req);
           const probeRes = probeSimulationPath(body.path, body.sourceId);
           sendJson(res, 200, { ok: true, probe: probeRes });
+        } catch (err) {
+          sendError(res, 400, err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/data-sources/pick-path') {
+        try {
+          const body = await readJsonBody<{ mode?: 'directory' | 'file'; initialDir?: string }>(req).catch(
+            () => ({} as { mode?: 'directory' | 'file'; initialDir?: string }),
+          );
+          const picked = await pickLocalSimulationPath({
+            mode: body.mode,
+            initialDir: body.initialDir,
+          });
+          sendJson(res, 200, { ok: true, ...picked });
+        } catch (err) {
+          sendError(res, 400, err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/data-sources/discover') {
+        try {
+          const body = await readJsonBody<{ extraRoots?: string[] }>(req).catch(
+            () => ({} as { extraRoots?: string[] }),
+          );
+          const existingPaths = dataSourceStore
+            .listAll()
+            .map((item) => item.resolvedPath ?? item.source.path)
+            .filter(Boolean);
+          const items = discoverLocalSimulationSources({
+            extraRoots: Array.isArray(body.extraRoots) ? body.extraRoots : undefined,
+            existingPaths,
+          });
+          sendJson(res, 200, { ok: true, items });
         } catch (err) {
           sendError(res, 400, err instanceof Error ? err.message : String(err));
         }
@@ -2104,6 +2228,19 @@ export async function createEvalApp(deps?: EvalServerDeps) {
       }
 
       // ─── 实时 Q-109 研判与 SSE 流 ───
+      // ─── V5 live_push 会话（/api/realtime/live-sessions）───
+      if (pathname.startsWith('/api/realtime/live-sessions')) {
+        const handled = await handleLiveSessionsRequest(
+          req,
+          res,
+          pathname,
+          readJsonBody,
+          sendJson,
+          monitor,
+        );
+        if (handled) return;
+      }
+
       if (req.method === 'GET' && pathname === '/api/realtime/stream') {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2267,6 +2404,7 @@ export async function createEvalApp(deps?: EvalServerDeps) {
     systemDagStore,
     componentStore,
     monitor,
+    v5Service,
     ensureSeedData,
     switchActiveDatabase,
     close: async () => {

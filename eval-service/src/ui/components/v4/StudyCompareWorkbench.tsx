@@ -414,7 +414,7 @@ export function StudyCompareWorkbench({
     chart.setOption({
       backgroundColor: 'transparent',
       title: {
-        text: `${focusTitle} — MC 分布（点击散点下钻单局）`,
+        text: `${focusTitle} — MC 分布（点击散点查看单局）`,
         left: 'center',
         top: 2,
         textStyle: { color: '#e2e8f0', fontSize: 12, fontWeight: 600 },
@@ -589,7 +589,7 @@ export function StudyCompareWorkbench({
                 多变量案蒙特卡洛对比工作台 (Study Workbench)
               </h2>
               <p className="text-xs text-slate-400">
-                一次扫描基础案与多个变量案目录，批量执行体系评估并进行 Welch&apos;s t 显著性检验、差分热力分析与单局下钻。
+                一次扫描基础案与多个变量案目录，批量执行体系评估并进行 Welch&apos;s t 显著性检验、差分热力分析与单局查看。
               </p>
             </div>
           </div>
@@ -951,7 +951,7 @@ export function StudyCompareWorkbench({
                 <div className="flex items-center gap-2 text-xs">
                   <Sparkles className="h-4 w-4 text-cyan-300" />
                   <span className="font-semibold text-slate-100">
-                    单局下钻：{drillRunPoint.caseName} · MC #{drillRunPoint.mcRun}
+                    单局详情：{drillRunPoint.caseName} · MC #{drillRunPoint.mcRun}
                   </span>
                   <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">
                     综合得分 {drillRunPoint.overallScore?.toFixed(2) ?? 'N/A'}

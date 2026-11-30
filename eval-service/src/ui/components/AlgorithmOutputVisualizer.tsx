@@ -155,7 +155,7 @@ export function AlgorithmOutputVisualizer({ output, title }: AlgorithmOutputVisu
       {/* 顶栏控制 */}
       <div className="flex items-center justify-between text-xs">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-slate-300">{title || '算法计算结果透视'}</span>
+          <span className="font-semibold text-slate-300">{title || '计算结果预览'}</span>
           {hasChartData && (
             <span className="flex items-center gap-1 text-[10px] text-fuchsia-400 bg-fuchsia-950/60 border border-fuchsia-800/40 px-1.5 py-0.5 rounded font-mono">
               <Sparkles className="h-3 w-3" />
@@ -199,7 +199,7 @@ export function AlgorithmOutputVisualizer({ output, title }: AlgorithmOutputVisu
                   viewMode === 'chart' ? 'bg-fuchsia-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                📊 曲线图表
+                曲线图表
               </button>
             )}
             <button
@@ -209,7 +209,7 @@ export function AlgorithmOutputVisualizer({ output, title }: AlgorithmOutputVisu
                 viewMode === 'json' ? 'bg-fuchsia-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              📝 原始 JSON
+              原始 JSON
             </button>
           </div>
         </div>

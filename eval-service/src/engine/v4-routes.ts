@@ -99,6 +99,12 @@ export interface V4RouteDeps {
   ) => Promise<OperatorNodeExecutionResult>;
   resolveCsvDir?: (runId?: string, dataSourceId?: string) => string | undefined;
   getEvalStore?: () => EvalSqliteStore;
+  syncDataSource?: (input: {
+    dirPath: string;
+    name: string;
+    description?: string;
+    setActive?: boolean;
+  }) => string | undefined;
 }
 
 export const UNSAFE_PYTHON_PATTERNS = [
@@ -3138,6 +3144,13 @@ export async function handleV4ApiRequest(
       }
       try {
         const scanned = scanParentDirectoryForCases(parentDir);
+        for (const c of scanned.cases) {
+          deps.syncDataSource?.({
+            dirPath: c.dirPath || c.csvDir,
+            name: c.caseName,
+            setActive: false,
+          });
+        }
         sendJson(res, 200, { ok: true, ...scanned });
       } catch (err) {
         sendError(sendJson, res, 400, err instanceof Error ? err.message : String(err));

@@ -1,5 +1,5 @@
 {
-  "activeSourceId": "55th_taihai_csv",
+  "activeSourceId": "study_ds_b6e42bfa7c",
   "sources": [
     {
       "id": "gj11_bvr_real",
@@ -14,18 +14,6 @@
       "updatedAt": "2026-11-27T12:51:28.947Z"
     },
     {
-      "id": "55th_taihai_csv",
-      "name": "55所台海场景想定全量事件导出 (EventExport_CSV)",
-      "kind": "csv_dir",
-      "path": "J:\\55所\\想定导出\\EventExport_CSV",
-      "description": "55所大型实景推演事件全量导出（台海场景，包含红/蓝/绿/俄多阵营）",
-      "isBuiltin": true,
-      "enabled": true,
-      "scenarioName": "台海场景",
-      "createdAt": "2026-11-17T13:28:31.551Z",
-      "updatedAt": "2026-11-17T13:28:31.551Z"
-    },
-    {
       "id": "bs_frames_sample",
       "name": "BS 状态帧基准集群样例 (bs-frames-sample.jsonl)",
       "kind": "jsonl_file",
@@ -38,22 +26,40 @@
       "updatedAt": "2026-11-27T13:13:29.349Z"
     },
     {
-      "id": "ds_mx1vpzp5",
-      "name": "航母侦歼",
+      "id": "study_ds_4f78c7e290",
+      "name": "航母侦歼-变量案",
       "kind": "csv_dir",
-      "path": "G:\\Eventexport\\航母侦歼",
+      "path": "D:\\F1\\EventExport\\航母侦歼-变量案",
+      "description": "由评估总览扫描/对比研究自动同步挂载",
+      "isBuiltin": false,
       "enabled": true,
-      "createdAt": "2026-11-29T13:32:54.141Z",
-      "updatedAt": "2026-11-29T13:32:54.141Z"
+      "scenarioName": "航母侦歼-变量案",
+      "createdAt": "2026-11-30T05:18:18.520Z",
+      "updatedAt": "2026-11-30T05:18:18.520Z"
     },
     {
-      "id": "ds_mc_test",
+      "id": "study_ds_b6e42bfa7c",
       "name": "航母侦歼",
       "kind": "csv_dir",
-      "path": "C:\\Users\\zhaoyan\\AppData\\Local\\Temp\\f1-mc-active-LM40hH",
+      "path": "D:\\F1\\EventExport\\航母侦歼",
+      "description": "由评估总览扫描/对比研究自动同步挂载",
+      "isBuiltin": false,
       "enabled": true,
-      "createdAt": "2026-11-29T15:02:07.413Z",
-      "updatedAt": "2026-11-29T15:06:07.572Z"
+      "scenarioName": "航母侦歼",
+      "createdAt": "2026-11-30T05:18:18.526Z",
+      "updatedAt": "2026-11-30T05:18:18.526Z"
+    },
+    {
+      "id": "study_ds_d8178df3b2",
+      "name": "GJ-11 vs HaveRaider BVR实测CSV (双BOM全表)",
+      "kind": "csv_dir",
+      "path": "LabConsole/outputs/m6-verify-runs/39c47807bece4e0690feb0598f7a92d1/GJ11-PL15试射-90nm正对-80nm-1",
+      "description": "由评估总览扫描/对比研究自动同步挂载",
+      "isBuiltin": false,
+      "enabled": true,
+      "scenarioName": "GJ-11 vs HaveRaider BVR实测CSV (双BOM全表)",
+      "createdAt": "2026-11-30T06:59:34.421Z",
+      "updatedAt": "2026-11-30T06:59:34.421Z"
     }
   ]
 }

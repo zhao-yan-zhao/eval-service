@@ -525,7 +525,7 @@ export function V4TablePivotPreview({
           {/* 列结构标签栏 */}
           {columns.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[#30363d]/70 bg-[#0d1117] px-3 py-1.5 text-[10px]">
-              <span className="font-semibold text-slate-400 mr-1">列契约:</span>
+              <span className="font-semibold text-slate-400 mr-1">列字段:</span>
               {columns.map((col) => {
                 const isDim = dimensionKeySet.has(col.name);
                 const isMsr = measureKeySet.has(col.name);

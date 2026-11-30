@@ -161,6 +161,29 @@ const STRATEGY_OPTIONS: Array<{ value: AggregationStrategy; label: string }> = [
   { value: 'formula', label: '自定义公式 (formula)' },
 ];
 
+const STRATEGY_CN_MAP: Record<string, string> = {
+  weighted_sum: '加权求和',
+  weighted_product: '加权求积',
+  geometric_mean: '几何平均',
+  maximin: '极小值短板',
+  max: '极大值',
+  mean: '算术均值',
+  formula: '自定义公式',
+};
+
+function formatStrategyCn(strategy?: string): string {
+  if (!strategy) return '加权求和';
+  return STRATEGY_CN_MAP[strategy] ?? strategy;
+}
+
+function formatVerdictCn(verdict?: string): string {
+  if (verdict === 'DISQUALIFIED') return '红线否决';
+  if (verdict === 'WARNING') return '预警';
+  if (verdict === 'PASS') return '通过';
+  if (verdict === 'UNAVAILABLE') return '缺数';
+  return '待评估';
+}
+
 const MISSING_POLICY_OPTIONS: Array<{ value: NodeMissingPolicy; label: string }> = [
   { value: 'skip_renormalize', label: '跳过并重新归一 (skip_renormalize)' },
   { value: 'fail', label: '严格级联失效 (fail)' },
@@ -530,7 +553,6 @@ export function SystemDagStudioPanel({
 
   const [viewMode, setViewMode] = useState<SystemViewMode>('list');
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const prevViewModeRef = useRef<SystemViewMode>(viewMode);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const savedListScrollTopRef = useRef<number>(0);
   const overviewScrollRef = useRef<HTMLDivElement | null>(null);
@@ -559,7 +581,9 @@ export function SystemDagStudioPanel({
 
   const [effectSearch, setEffectSearch] = useState('');
   const [effectDomainFilter, setEffectDomainFilter] = useState<string>('all');
-  const [paletteCollapsed, setPaletteCollapsed] = useState(false);
+  const [paletteCollapsed, setPaletteCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 1200,
+  );
 
   const [loadingInit, setLoadingInit] = useState(true);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
@@ -665,7 +689,7 @@ export function SystemDagStudioPanel({
         }
         setBanner({
           kind: 'warn',
-          text: '后端体系 DAG 接口暂未返回持久化模型，已加载可编辑草案',
+          text: '后端体系接口暂未返回已保存模型，已加载可编辑草案',
         });
       }
     } finally {
@@ -677,6 +701,60 @@ export function SystemDagStudioPanel({
   useEffect(() => {
     void loadAllAssets();
   }, [loadAllAssets]);
+
+  // 同步当前样本的已存评估结论至体系列表状态（避免已评估体系显示「待评估」）
+  useEffect(() => {
+    if (!selectedRunId) return;
+    let cancelled = false;
+    fetch(`/api/v4/evaluations?runId=${encodeURIComponent(selectedRunId)}&limit=50`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: {
+        evaluations?: Array<{
+          evalId?: string;
+          runId?: string;
+          systemId: string;
+          systemName?: string;
+          systemVersion?: string;
+          createdAt?: string;
+          terminalEffectNodeId?: string;
+          overallScore: number | null;
+          gateVerdict: string;
+          availableWeightRatio?: number;
+        }>;
+      } | null) => {
+        if (cancelled || !data?.evaluations?.length) return;
+        setRecentEvalBySystem((prev) => {
+          const next = { ...prev };
+          for (const item of data.evaluations!) {
+            if (!next[item.systemId]) {
+              next[item.systemId] = {
+                evalOutput: {
+                  evalId: item.evalId ?? `stored_${item.systemId}`,
+                  runId: item.runId ?? selectedRunId,
+                  systemId: item.systemId,
+                  systemName: item.systemName ?? item.systemId,
+                  systemVersion: item.systemVersion ?? '1.0.0',
+                  createdAt: item.createdAt ?? '',
+                  terminalEffectNodeId: item.terminalEffectNodeId ?? '',
+                  overallScore: item.overallScore,
+                  rawOverallScore: item.overallScore,
+                  availableWeightRatio: item.availableWeightRatio ?? 1,
+                  gateVerdict: (item.gateVerdict as EvaluationDagRunOutputLike['gateVerdict']) ?? 'PASS',
+                  nodeResults: {},
+                  gateAudit: [],
+                  topologicalOrder: [],
+                },
+              };
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRunId]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -771,7 +849,7 @@ export function SystemDagStudioPanel({
     setSelectedMetricGraphId(resolveDefaultMetricGraphId(metricGraphs, draft));
     setBanner({
       kind: 'info',
-      text: '已创建新的评估体系 DAG 草案，编辑后可点击「保存体系」持久化',
+      text: '已创建新的评估体系草案，编辑后可点击「保存」',
     });
     setViewMode('canvas');
   }, [systems.length, metricGraphs, resolveDefaultMetricGraphId, resetEvaluationState]);
@@ -1405,19 +1483,28 @@ export function SystemDagStudioPanel({
       }
 
       const sidePrefix = targetSide && targetSide !== 'ALL' ? `[${targetSide}] ` : '';
+      const nodeResultsList = Object.values(evaluation.nodeResults ?? {});
+      const unavailCount = nodeResultsList.filter((nr) => nr.status === 'unavailable').length;
+      const violatedGateCount = (evaluation.gateAudit ?? []).filter(
+        (g) => g.gateStatus === 'violated',
+      ).length;
+
       if (evaluation.gateVerdict === 'DISQUALIFIED') {
         setBanner({
           kind: 'error',
-          text: `${sidePrefix}硬红线门控触发 DISQUALIFIED！生效总分已封顶至 ${
+          text: `${sidePrefix}硬红线门控触发 DISQUALIFIED，生效总分已封顶至 ${
             evaluation.overallScore !== null ? evaluation.overallScore.toFixed(1) : '--'
           }（原始分 ${
             evaluation.rawOverallScore !== null ? evaluation.rawOverallScore.toFixed(1) : '--'
           }）`,
         });
-      } else if (evaluation.gateVerdict === 'WARNING') {
+      } else if (evaluation.gateVerdict === 'WARNING' || violatedGateCount > 0 || unavailCount > 0) {
+        const issueParts: string[] = [];
+        if (violatedGateCount > 0) issueParts.push(`${violatedGateCount} 项门控预警`);
+        if (unavailCount > 0) issueParts.push(`${unavailCount} 个节点缺数`);
         setBanner({
           kind: 'warn',
-          text: `${sidePrefix}评估完成（触发门控告警）：综合效能 ${
+          text: `${sidePrefix}评估完成（${issueParts.join('，') || '存在门控告警'}）：综合效能 ${
             evaluation.overallScore !== null ? evaluation.overallScore.toFixed(1) : '--'
           } 分`,
         });
@@ -1426,7 +1513,7 @@ export function SystemDagStudioPanel({
           kind: 'info',
           text: `${sidePrefix}评估完成：综合效能 ${
             evaluation.overallScore !== null ? evaluation.overallScore.toFixed(1) : '缺数 (N/A)'
-          } 分，门控状态正常`,
+          } 分，全部门控通过`,
         });
       }
     } catch (err) {
@@ -1702,11 +1789,22 @@ export function SystemDagStudioPanel({
         ? sysNode.refId || (typeof sysNode.params?.metricId === 'string' ? sysNode.params.metricId : '')
         : eff?.metricBinding?.metricId;
 
+      let proxyRawValue = evalRes?.rawValue;
+      if (isProxy && (proxyRawValue === undefined || proxyRawValue === null) && evalOutput) {
+        const outgoing = activeSystem.edges.filter((e) => e.sourceNodeId === sysNode.id);
+        if (outgoing.length === 1) {
+          const parentEval = evalOutput.nodeResults?.[outgoing[0]!.targetNodeId];
+          if (parentEval?.rawValue !== undefined && parentEval?.rawValue !== null) {
+            proxyRawValue = parentEval.rawValue;
+          }
+        }
+      }
+
       let subtitle = '';
       if (isProxy) {
         const rawTxt =
-          evalRes?.rawValue !== undefined && evalRes?.rawValue !== null
-            ? `读数: ${String(evalRes.rawValue)}`
+          proxyRawValue !== undefined && proxyRawValue !== null
+            ? `读数: ${String(proxyRawValue)}`
             : undefined;
         subtitle = rawTxt
           ? `${boundMetricId || sysNode.id} · ${rawTxt}`
@@ -1732,7 +1830,7 @@ export function SystemDagStudioPanel({
         graphKind: 'system',
         status,
         canDrillDown: Boolean(boundMetricId),
-        drillDownLabel: boundMetricId ? '下钻指标' : undefined,
+        drillDownLabel: boundMetricId ? '查看指标' : undefined,
         summary: {
           effectId: eff?.effectId ?? sysNode.refId,
           metricId: boundMetricId || undefined,
@@ -1740,7 +1838,7 @@ export function SystemDagStudioPanel({
           gateMode: evalRes?.gateMode ?? eff?.gateMode,
           gateStatus: evalRes?.gateStatus,
           score: evalRes?.score ?? null,
-          rawValue: evalRes?.rawValue,
+          rawValue: isProxy ? proxyRawValue : evalRes?.rawValue,
           strategy: evalRes?.strategyUsed ?? eff?.aggregation?.strategy,
           isTerminal: sysNode.id === activeSystem.terminalEffectNodeId,
           availableWeightRatio: evalRes?.availableWeightRatio,
@@ -1757,6 +1855,7 @@ export function SystemDagStudioPanel({
     });
   }, [
     activeSystem.nodes,
+    activeSystem.edges,
     activeSystem.terminalEffectNodeId,
     effectMap,
     evalOutput,
@@ -1933,21 +2032,6 @@ export function SystemDagStudioPanel({
     }));
   }, [systems]);
 
-  useEffect(() => {
-    if (prevViewModeRef.current === viewMode) return;
-    prevViewModeRef.current = viewMode;
-    if (typeof window !== 'undefined') {
-      window.scrollTo({ top: 0, behavior: 'auto' });
-    }
-    let parent = rootRef.current?.parentElement ?? null;
-    while (parent) {
-      if (parent.scrollTop > 0) {
-        parent.scrollTop = 0;
-      }
-      parent = parent.parentElement;
-    }
-  }, [viewMode]);
-
   const isFullCanvas = viewMode === 'canvas' && isCanvasFullscreen;
 
   return (
@@ -1957,13 +2041,13 @@ export function SystemDagStudioPanel({
         isFullCanvas
           ? 'fixed inset-0 z-50 flex flex-col gap-2 bg-[#0d1117] p-2.5 text-slate-100 overflow-hidden'
           : viewMode === 'canvas'
-            ? 'flex flex-col gap-2.5 rounded-xl border border-[#30363d] bg-[#0d1117] p-2.5 text-slate-100 h-[calc(100dvh-124px)] min-h-[640px] overflow-hidden'
-            : 'flex flex-col gap-3 rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100'
+            ? 'flex flex-1 min-h-0 flex-col gap-2.5 rounded-xl border border-[#30363d] bg-[#0d1117] p-2.5 text-slate-100 overflow-hidden'
+            : 'flex flex-1 min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100'
       }
     >
       {/* 顶部控制栏：列表态精简栏 vs 详情态返回/编辑栏 */}
       {viewMode === 'list' ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-xs font-semibold text-indigo-300">
               <Scale className="h-3.5 w-3.5" />
@@ -2067,7 +2151,7 @@ export function SystemDagStudioPanel({
           </div>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -2100,17 +2184,11 @@ export function SystemDagStudioPanel({
                   }
                 }}
               />
-              <span
-                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                  !activeSystemIsSaved
-                    ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                    : activeSystemIsBuiltin
-                      ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-200'
-                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                }`}
-              >
-                {!activeSystemIsSaved ? '草案' : activeSystemIsBuiltin ? '内置' : '自定义'}
-              </span>
+              {!activeSystemIsSaved && (
+                <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+                  草案
+                </span>
+              )}
             </div>
 
             <div className="flex items-center rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-xs">
@@ -2284,7 +2362,7 @@ export function SystemDagStudioPanel({
       {/* 横幅提示与校验报告 */}
       {banner && (
         <div
-          className={`flex items-center justify-between gap-2 rounded-lg border px-3.5 py-1.5 text-xs ${
+          className={`shrink-0 flex items-center justify-between gap-2 rounded-lg border px-3.5 py-1.5 text-xs ${
             banner.kind === 'error'
               ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
               : banner.kind === 'warn'
@@ -2315,7 +2393,7 @@ export function SystemDagStudioPanel({
       {viewMode !== 'list' &&
         validationReport &&
         (!validationReport.valid || validationReport.warnings.length > 0) && (
-          <div className="rounded-lg border border-[#30363d] bg-[#161b22] px-3.5 py-2 text-[11px] space-y-1">
+          <div className="shrink-0 rounded-lg border border-[#30363d] bg-[#161b22] px-3.5 py-2 text-[11px] space-y-1">
             {validationReport.errors.map((err, i) => (
               <div key={`verr-${i}`} className="flex items-center gap-1.5 text-rose-300">
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -2332,18 +2410,18 @@ export function SystemDagStudioPanel({
         )}
 
       {viewMode === 'list' ? (
-        /* ── 视图 0：评估体系列表（第一层默认入口，响应式限高内滚动） ── */
-        <div className="flex flex-col gap-3">
+        /* ── 视图 0：评估体系列表（第一层默认入口，列表内独立滚动） ── */
+        <div className="flex flex-1 min-h-0 flex-col gap-3">
           {hasLoadedOnce &&
             systems.length > 0 &&
             Object.keys(recentEvalBySystem).length === 0 &&
             !sideComparison &&
             !coldStartBannerDismissed && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-indigo-500/35 bg-gradient-to-r from-indigo-950/40 via-[#161b22] to-violet-950/30 px-3.5 py-2 text-xs text-indigo-200">
+              <div className="shrink-0 flex items-center justify-between gap-3 rounded-lg border border-indigo-500/35 bg-gradient-to-r from-indigo-950/40 via-[#161b22] to-violet-950/30 px-3.5 py-2 text-xs text-indigo-200">
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 shrink-0 text-indigo-400 animate-pulse" />
                   <span>
-                    三库评估体系库已就绪（共 {systems.length} 套评估体系）。点击列表中任意体系进入设计器，或点击行内操作进入多维效能树与门控裁决。
+                    共 {systems.length} 套评估体系，点击任意体系可进入设计器或查看效能树。
                   </span>
                 </div>
                 <button
@@ -2357,23 +2435,23 @@ export function SystemDagStudioPanel({
               </div>
             )}
 
-          <div className="flex flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22]">
+          <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22]">
             <div
               ref={listScrollRef}
               onScroll={(e) => {
                 savedListScrollTopRef.current = e.currentTarget.scrollTop;
               }}
-              className="max-h-[calc(100dvh-200px)] min-h-[380px] overflow-auto"
+              className="flex-1 min-h-0 overflow-auto"
             >
               <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-10 border-b border-[#30363d] bg-[#161b22] text-[11px] font-medium text-slate-400">
+                <thead className="sticky top-0 z-20 border-b border-[#30363d] bg-[#161b22] text-[11px] font-medium text-slate-400">
                   <tr>
-                    <th className="px-3.5 py-2.5 font-medium">体系名称与标识</th>
-                    <th className="px-3.5 py-2.5 font-medium whitespace-nowrap">类型</th>
-                    <th className="px-3.5 py-2.5 font-medium whitespace-nowrap">构成规模</th>
-                    <th className="px-3.5 py-2.5 font-medium whitespace-nowrap">关联指标图</th>
-                    <th className="px-3.5 py-2.5 font-medium whitespace-nowrap">评估结论</th>
-                    <th className="px-3.5 py-2.5 font-medium whitespace-nowrap text-right">操作</th>
+                    <th className="px-3 py-2.5 font-medium">体系名称与标识</th>
+                    <th className="px-3 py-2.5 font-medium whitespace-nowrap">类型</th>
+                    <th className="px-3 py-2.5 font-medium whitespace-nowrap">构成规模</th>
+                    <th className="px-3 py-2.5 font-medium whitespace-nowrap">关联指标图</th>
+                    <th className="px-3 py-2.5 font-medium whitespace-nowrap">评估结论</th>
+                    <th className="sticky right-0 z-20 bg-[#161b22] px-3 py-2.5 font-medium whitespace-nowrap text-right shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)]">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#30363d]/70">
@@ -2412,7 +2490,7 @@ export function SystemDagStudioPanel({
                         <span>
                           {systemSearch.trim()
                             ? `未找到匹配「${systemSearch.trim()}」的评估体系`
-                            : '暂无已持久化的评估体系'}
+                            : '暂无已保存的评估体系'}
                         </span>
                         <div className="flex items-center gap-2">
                           {systemSearch.trim() && (
@@ -2524,7 +2602,7 @@ export function SystemDagStudioPanel({
                         </td>
 
                         {/* 5. 最近评估结论 */}
-                        <td className="px-3 py-3 align-middle">
+                        <td className="px-3 py-3 align-middle whitespace-nowrap">
                           {hasSideComp && recent?.sideComparison ? (
                             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
                               {recent.sideComparison.sides.map((side, sIdx) => {
@@ -2568,25 +2646,28 @@ export function SystemDagStudioPanel({
                               >
                                 {singleEval.overallScore !== null
                                   ? `${singleEval.overallScore.toFixed(1)} 分`
-                                  : 'N/A'}
+                                  : '缺数'}
                               </span>
                               <span
+                                title={singleEval.gateVerdict}
                                 className={`rounded border px-1.5 py-0 text-[10px] font-bold ${getVerdictBadgeStyle(
                                   singleEval.gateVerdict,
                                 )}`}
                               >
-                                {singleEval.gateVerdict}
+                                {formatVerdictCn(singleEval.gateVerdict)}
                               </span>
                             </div>
                           ) : (
-                            <span className="inline-flex items-center rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-400">
+                            <span className="inline-flex items-center whitespace-nowrap rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-400">
                               待评估
                             </span>
                           )}
                         </td>
 
                         {/* 6. 操作按钮 */}
-                        <td className="px-3.5 py-2.5 align-middle whitespace-nowrap text-right">
+                        <td className={`sticky right-0 z-10 px-3 py-2.5 align-middle whitespace-nowrap text-right shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)] ${
+                          isLastVisited ? 'bg-[#171d36]' : 'bg-[#161b22] group-hover:bg-[#1b2230]'
+                        }`}>
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
@@ -2628,9 +2709,9 @@ export function SystemDagStudioPanel({
       </div>
       ) : viewMode === 'overview' ? (
         /* ── 视图 1：体系总览表（体系详情页） ── */
-        <div className="flex flex-1 flex-col gap-3 overflow-hidden">
+        <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-hidden">
           {/* 顶部紧凑总体裁决结论卡 */}
-          <div className="rounded-xl border border-[#30363d] bg-[#161b22] px-4 py-3">
+          <div className="shrink-0 rounded-xl border border-[#30363d] bg-[#161b22] px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-6">
                 <div className="flex flex-col">
@@ -2772,13 +2853,13 @@ export function SystemDagStudioPanel({
             )}
           </div>
 
-          {/* 层次化体系总览表：终态效果 ➔ 能力维度 ➔ 下挂指标/门控（响应式限高内滚动） */}
+          {/* 层次化体系总览表：终态效果 ➔ 能力维度 ➔ 下挂指标/门控（列表内独立垂直与横向滚动） */}
           <div
             ref={overviewScrollRef}
             onScroll={(e) => {
               savedOverviewScrollTopRef.current = e.currentTarget.scrollTop;
             }}
-            className="max-h-[calc(100dvh-240px)] min-h-[380px] overflow-auto rounded-xl border border-[#30363d] bg-[#161b22]"
+            className="flex-1 min-h-0 overflow-auto rounded-xl border border-[#30363d] bg-[#161b22]"
           >
             <table className="w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-[#30363d] bg-[#0d1117] text-[11px] text-slate-400">
@@ -2833,7 +2914,9 @@ export function SystemDagStudioPanel({
                     );
                     const strategyText = isProxy
                       ? `归约: ${String(row.node.params?.reduce ?? 'mean')}`
-                      : row.effect?.aggregation?.strategy ?? evalRes?.strategyUsed ?? 'weighted_sum';
+                      : formatStrategyCn(
+                          row.effect?.aggregation?.strategy ?? evalRes?.strategyUsed ?? 'weighted_sum',
+                        );
                     const weightPct =
                       typeof row.incomingWeight === 'number'
                         ? Math.max(0, Math.min(100, row.incomingWeight * 100))
@@ -2848,7 +2931,7 @@ export function SystemDagStudioPanel({
                               colSpan={6 + (sideComparison?.sides.length ?? 0)}
                               className="px-3.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90"
                             >
-                              独立双轨门控与未挂接终态分支
+                              独立门控与未关联主目标的分支
                             </td>
                           </tr>
                         )}
@@ -3095,11 +3178,11 @@ export function SystemDagStudioPanel({
                 ) : (
                   <ShieldCheck className="h-3 w-3" />
                 )}
-                <span>GATE: {evalOutput?.gateVerdict ?? 'PENDING'}</span>
+                <span>门控: {formatVerdictCn(evalOutput?.gateVerdict)}</span>
               </span>
 
               <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                覆盖: {evalOutput ? `${(evalOutput.availableWeightRatio * 100).toFixed(0)}%` : '--'}
+                有效权重覆盖: {evalOutput ? `${(evalOutput.availableWeightRatio * 100).toFixed(0)}%` : '--'}
               </span>
             </div>
 
@@ -3127,11 +3210,11 @@ export function SystemDagStudioPanel({
           </div>
 
           {/* 主体三段布局：左侧可折叠节点栏 + 中央 DAG 画布 + 右侧 3-Tab 抽屉 */}
-          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden lg:flex-row">
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden md:flex-row">
             {/* 左侧可折叠窄组件栏 */}
             <aside
               className={`flex shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] transition-all duration-200 ${
-                paletteCollapsed ? 'w-full lg:w-12 p-1.5 items-center gap-2' : 'w-full lg:w-56'
+                paletteCollapsed ? 'w-full md:w-12 p-1.5 items-center gap-2' : 'w-full md:w-52'
               }`}
             >
               <div
@@ -3167,8 +3250,8 @@ export function SystemDagStudioPanel({
               <div
                 className={
                   paletteCollapsed
-                    ? 'flex flex-row lg:flex-col items-center gap-1.5 w-full justify-center'
-                    : 'grid grid-cols-2 lg:grid-cols-1 gap-1.5 border-b border-[#30363d] bg-[#0d1117]/40 p-2'
+                    ? 'flex flex-row md:flex-col items-center gap-1.5 w-full justify-center'
+                    : 'grid grid-cols-2 md:grid-cols-1 gap-1.5 border-b border-[#30363d] bg-[#0d1117]/40 p-2'
                 }
               >
                 {(
@@ -3436,7 +3519,7 @@ export function SystemDagStudioPanel({
             {/* 右侧抽屉：3-Tab 分栏（基础与权重 | 评分与门控 | 评估证据） */}
             <aside
               data-inspector-drawer="true"
-              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[400px] xl:w-[430px]"
+              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] md:w-[340px] lg:w-[400px] xl:w-[430px]"
             >
               <div className="flex items-center justify-between gap-2 border-b border-[#30363d] bg-[#0d1117]/85 px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
@@ -3471,7 +3554,7 @@ export function SystemDagStudioPanel({
                       className="inline-flex items-center gap-1 rounded border border-emerald-500/45 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200 hover:bg-emerald-500/25 transition cursor-pointer"
                     >
                       <ArrowDownRight className="h-3 w-3" />
-                      <span>下钻指标</span>
+                      <span>查看指标</span>
                     </button>
                   )}
                 </div>
@@ -3689,8 +3772,8 @@ export function SystemDagStudioPanel({
                             }`}
                           >
                             {activeSystem.terminalEffectNodeId === selectedNode.id
-                              ? '★ 当前终态节点'
-                              : '设为终态输出'}
+                              ? '★ 当前最终输出节点'
+                              : '设为最终输出'}
                           </button>
                         </div>
 
@@ -3946,7 +4029,7 @@ export function SystemDagStudioPanel({
                   /* ── Tab 2: 评分与门控 ── */
                   selectedIsProxy ? (
                     <div className="space-y-2.5 rounded-lg border border-[#30363d] bg-[#0d1117] p-3">
-                      <div className="font-semibold text-cyan-300">切片与向上游透传参数</div>
+                      <div className="font-semibold text-cyan-300">切片与上游参数覆盖</div>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="space-y-1">
                           <span className="text-[11px] text-slate-400">targetField</span>

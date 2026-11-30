@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { locateCsvDirectory } from '../../adapters/csv-adapter.ts';
 import type {
   DagEdge,
   DagGraphDefinition,
@@ -396,8 +397,11 @@ function computeStandaloneCacheKey(operatorId: string, runId: string, detail: st
 export async function runV4OperatorDag(
   targetIds: string[],
   allSpecsSource: V4OperatorSpecsSource,
-  ctx: V4OperatorRunContext,
+  rawCtx: V4OperatorRunContext,
 ): Promise<V4OperatorDagRunResult> {
+  const resolvedCsvDir = rawCtx.csvDir ? locateCsvDirectory(rawCtx.csvDir) : undefined;
+  const ctx =
+    resolvedCsvDir !== rawCtx.csvDir ? { ...rawCtx, csvDir: resolvedCsvDir } : rawCtx;
   const specsMap = toSpecsMap(allSpecsSource);
   const csvScan = ctx.csvDir ? scanCsvDirectory(ctx.csvDir) : { exists: false, files: [] };
   const inputKeySet = buildInputDfKeySet(ctx.inputDfDict);

@@ -17,6 +17,7 @@ import { createEvalApp } from '../src/server.ts';
 import {
   deriveCockpitMode,
   groupRunsIntoCases,
+  isSameCaseIdentity,
   type SelectedCaseGroup,
 } from '../src/ui/components/cockpit/cockpit-grouping.ts';
 
@@ -130,7 +131,10 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
           overallScore: sc,
           rawOverallScore: sc,
           gateVerdict: 'PASS' as const,
-          nodes: [{ nodeId: 'd1', label: '态势感知', nodeType: 'domain' as const, depth: 1, score: sc }],
+          nodes: [
+            { nodeId: 'd1', label: '态势感知', nodeType: 'domain' as const, depth: 1, weight: 0.4, score: sc },
+            { nodeId: 'm1', label: '首次发现距离', nodeType: 'metric' as const, depth: 3, parentId: 'd1', isObjectiveMetric: true, score: null, rawValue: 100 + idx, unit: 'km' },
+          ],
         })),
         ...variant.map((sc, idx) => ({
           caseId: 'c2',
@@ -140,13 +144,23 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
           overallScore: sc,
           rawOverallScore: sc,
           gateVerdict: 'PASS' as const,
-          nodes: [{ nodeId: 'd1', label: '态势感知', nodeType: 'domain' as const, depth: 1, score: sc }],
+          nodes: [
+            { nodeId: 'd1', label: '态势感知', nodeType: 'domain' as const, depth: 1, weight: 0.4, score: sc },
+            { nodeId: 'm1', label: '首次发现距离', nodeType: 'metric' as const, depth: 3, parentId: 'd1', isObjectiveMetric: true, score: null, rawValue: 130 + idx, unit: 'km' },
+          ],
         })),
       ],
     });
     assert.equal(cmp.overviewCards.length, 2);
     assert.ok((cmp.overviewCards[1]?.deltaFromBaseline ?? 0) > 15);
     assert.ok(cmp.markdownReport.includes('Test Study'));
+    const d1Row = cmp.diffMatrix.find((r) => r.nodeId === 'd1');
+    assert.equal(d1Row?.weight, 0.4);
+    const m1Row = cmp.diffMatrix.find((r) => r.nodeId === 'm1');
+    assert.equal(m1Row?.isObjectiveMetric, true);
+    assert.equal(m1Row?.unit, 'km');
+    assert.ok((m1Row?.cells['c1']?.stats?.mean ?? 0) > 100);
+    assert.equal(m1Row?.cells['c2']?.delta, 30);
   });
 
   it('2. scanParentDirectoryForCases discovers multiple case folders and v4_studies persists in SQLite', () => {
@@ -182,7 +196,8 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
     writeSyntheticCaseCsvs(path.join(parent, '变量案A'), 2, false);
 
     const dbPath = path.join(parent, 'api-study.db');
-    const app = await createEvalApp({ dbPath });
+    const dataSourcesPath = path.join(parent, 'data-sources.json');
+    const app = await createEvalApp({ dbPath, dataSourcesPath });
     await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', () => resolve()));
     const addr = app.server.address();
     const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -206,7 +221,8 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
           systemId: 'sys_v4_metrics_guide_full',
           targetSide: '红方',
           baselineCaseId: scanJson.cases[0]!.caseId,
-          cases: scanJson.cases,
+          // 刻意传入不含 EventExport_CSV 后缀的父目录，验证自动 locateCsvDirectory 与非 0% 覆盖实证产出
+          cases: scanJson.cases.map((c) => ({ ...c, csvDir: c.dirPath })),
         }),
       });
       assert.equal(saveRes.status, 200);
@@ -234,11 +250,41 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
 
       const getRes = await fetch(`${baseUrl}/api/v4/studies/${studyId}`);
       const getJson = (await getRes.json()) as {
-        study: { status: string; comparison?: { overviewCards: unknown[]; markdownReport: string } };
+        study: {
+          status: string;
+          comparison?: {
+            overviewCards: Array<{ stats: { mean: number } | null }>;
+            markdownReport: string;
+          };
+        };
       };
       assert.equal(getJson.study.status, 'completed');
       assert.equal(getJson.study.comparison?.overviewCards.length, 2);
+      assert.ok(
+        getJson.study.comparison?.overviewCards.every((c) => c.stats !== null),
+        'Parent dirPath without EventExport_CSV should still evaluate valid non-null scores',
+      );
       assert.ok(getJson.study.comparison?.markdownReport.includes('API E2E Study'));
+
+      // Verify scan-dir & study execution synced both cases into DataSourceStore and set baseline active
+      const dsRes = await fetch(`${baseUrl}/api/data-sources`);
+      assert.equal(dsRes.status, 200);
+      const dsJson = (await dsRes.json()) as {
+        ok: boolean;
+        activeSourceId: string;
+        dataSources: Array<{ source: { id: string; name: string }; importedRunId?: string }>;
+      };
+      const baseDs = dsJson.dataSources.find((d) => d.source.name === '基础案');
+      const varDs = dsJson.dataSources.find((d) => d.source.name === '变量案A');
+      assert.ok(baseDs, '基础案 should be synced to DataSourceStore');
+      assert.ok(varDs, '变量案A should be synced to DataSourceStore');
+      assert.ok(baseDs.importedRunId, '基础案 should have importedRunId');
+      assert.ok(varDs.importedRunId, '变量案A should have importedRunId');
+      const baselineDs = dsJson.dataSources.find(
+        (d) => d.source.name === scanJson.cases[0]!.caseName,
+      );
+      assert.ok(baselineDs, 'baseline case should be synced to DataSourceStore');
+      assert.equal(dsJson.activeSourceId, baselineDs.source.id);
 
       const repRes = await fetch(`${baseUrl}/api/v4/studies/${studyId}/report?format=markdown`);
       assert.equal(repRes.status, 200);
@@ -320,6 +366,22 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
         importedAt: '2026-11-29T00:00:00Z',
       },
       {
+        runId: 'study_bbb_mc1',
+        scenarioName: '基础案 第1局',
+        scenarioPath: 'G:\\Eventexport\\基础案\\EventExport_CSV',
+        timelineId: 'tl-1',
+        monteCarloId: 'mc-base',
+        mcRun: 1,
+        sourceKind: 'event_csv',
+        startClock: '0',
+        endClock: '10',
+        totalGameSeconds: 10,
+        sides: ['红方', '蓝方'],
+        unitCount: 10,
+        eventCount: 0,
+        importedAt: '2026-11-29T01:00:00Z',
+      },
+      {
         runId: 'r3',
         scenarioName: '变量案 [MC #1]',
         scenarioPath: 'G:\\Eventexport\\变量案\\EventExport_CSV',
@@ -338,6 +400,7 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
     ]);
 
     assert.equal(groups.length, 2);
+    assert.equal(groups[0]?.runs.length, 2);
     assert.equal(groups[0]?.runs[0]?.label, '第 1 局');
     assert.equal(groups[0]?.runs[1]?.label, '第 2 局');
 
@@ -384,6 +447,29 @@ describe('Multi-Variant Study & Monte Carlo Batch Comparison', () => {
         runId: 'r3',
       }),
       'single_run',
+    );
+
+    // 校验跨 caseId（已入库 mc:/path: 与 scan-dir 生成的 caseId）等价判定与路径规范化
+    assert.equal(
+      isSameCaseIdentity(
+        { caseId: 'mc:mc-base', monteCarloId: 'mc-base', dirPath: 'G:\\Eventexport\\航母侦歼' },
+        { caseId: 'scan_hash_123', monteCarloId: 'mc-base', dirPath: 'G:\\Eventexport\\航母侦歼' },
+      ),
+      true,
+    );
+    assert.equal(
+      isSameCaseIdentity(
+        { caseId: 'path:g:/eventexport/航母侦歼', dirPath: 'G:\\Eventexport\\航母侦歼\\EventExport_CSV\\' },
+        { caseId: 'scan_hash_456', csvDir: 'g:/eventexport/航母侦歼/EventExport_CSV' },
+      ),
+      true,
+    );
+    assert.equal(
+      isSameCaseIdentity(
+        { caseId: 'mc:mc-base', dirPath: 'G:\\Eventexport\\航母侦歼' },
+        { caseId: 'scan_hash_var', dirPath: 'G:\\Eventexport\\航母侦歼-变量案' },
+      ),
+      false,
     );
   });
 });

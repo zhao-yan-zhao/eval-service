@@ -217,7 +217,7 @@ const DERIVED_TIER_META: Record<
 };
 
 const REDUCE_OPTIONS: Array<{ value: '' | IndicatorReduceMethod; label: string }> = [
-  { value: '', label: '(保留明细表 / 不做标量归约)' },
+  { value: '', label: '(保留明细表 / 不汇总)' },
   { value: 'mean', label: 'mean · 平均值' },
   { value: 'sum', label: 'sum · 求和' },
   { value: 'max', label: 'max · 最大值' },
@@ -253,11 +253,30 @@ function pickDefaultMetricGraph(list: StoredMetricGraph[]): StoredMetricGraph | 
 }
 
 /**
- * 为链路聚焦子图生成无重叠的层级排版坐标（仅用于局部视图投影，不覆盖完整图集坐标）
+ * 去重并汉化指标执行缺失诊断文本
+ */
+function formatMetricDiagnosticText(raw?: string): string {
+  if (!raw) return '';
+  const parts = raw
+    .split(/\s*\|\s*/)
+    .map((p) =>
+      p
+        .trim()
+        .replace(/Upstream node\(s\) unavailable:\s*/gi, '上游节点缺数：')
+        .replace(/\bunavailable\b/gi, '缺数'),
+    )
+    .filter(Boolean);
+  return Array.from(new Set(parts)).join('；');
+}
+
+/**
+ * 为链路聚焦子图（或节点数较多时的完整图集）生成无重叠的层级排版坐标
+ * 当某一层级节点数过多时自动折入多子列，防止全貌视图退化为极长单列
  */
 function computeFocusedSubgraphPositions(
   nodes: MetricDagNode[],
   edges: DagEdge[],
+  maxRowsPerCol = 999,
 ): Map<string, { x: number; y: number }> {
   const result = new Map<string, { x: number; y: number }>();
   if (nodes.length === 0) return result;
@@ -313,21 +332,30 @@ function computeFocusedSubgraphPositions(
     columns.set(d, list);
   }
 
-  const COL_X_GAP = 330;
-  const ROW_Y_GAP = 175;
-  for (const [colIdx, colNodes] of columns.entries()) {
+  const COL_X_GAP = 320;
+  const ROW_Y_GAP = 165;
+  const sortedDepths = Array.from(columns.keys()).sort((a, b) => a - b);
+  let currentColOffset = 0;
+  for (const d of sortedDepths) {
+    const colNodes = columns.get(d)!;
     colNodes.sort((a, b) => {
+      const domainCmp = (a.metricConfig?.domainTag ?? '').localeCompare(b.metricConfig?.domainTag ?? '');
+      if (maxRowsPerCol < 50 && domainCmp !== 0) return domainCmp;
       const dy = (a.position?.y ?? 0) - (b.position?.y ?? 0);
       if (dy !== 0) return dy;
       const dx = (a.position?.x ?? 0) - (b.position?.x ?? 0);
       return dx !== 0 ? dx : a.id.localeCompare(b.id);
     });
-    colNodes.forEach((n, rowIdx) => {
+    const subColCount = Math.max(1, Math.ceil(colNodes.length / maxRowsPerCol));
+    colNodes.forEach((n, idx) => {
+      const subCol = Math.floor(idx / maxRowsPerCol);
+      const rowIdx = idx % maxRowsPerCol;
       result.set(n.id, {
-        x: 60 + colIdx * COL_X_GAP,
+        x: 60 + (currentColOffset + subCol) * COL_X_GAP,
         y: 60 + rowIdx * ROW_Y_GAP,
       });
     });
+    currentColOffset += subColCount;
   }
 
   return result;
@@ -733,7 +761,9 @@ export function MetricDagStudioPanel({
     () => initialDefaultGraph?.nodes[0]?.id ?? null,
   );
   const [pinnedCanvasNodeIds, setPinnedCanvasNodeIds] = useState<string[]>([]);
-  const [leftPaletteCollapsed, setLeftPaletteCollapsed] = useState(false);
+  const [leftPaletteCollapsed, setLeftPaletteCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 1200,
+  );
   const [drawerTab, setDrawerTab] = useState<'config' | 'preview'>('config');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [isCanvasFullscreen, setIsCanvasFullscreen] = useState(true);
@@ -1689,8 +1719,13 @@ export function MetricDagStudioPanel({
   }, [canvasScope, effectiveFocusNodeId, activeGraph.graphId]);
 
   const focusedLayoutMap = useMemo(() => {
-    if (canvasScope !== 'lineage') return null;
-    return computeFocusedSubgraphPositions(displayedSubgraph.nodes, displayedSubgraph.edges);
+    if (canvasScope === 'lineage') {
+      return computeFocusedSubgraphPositions(displayedSubgraph.nodes, displayedSubgraph.edges);
+    }
+    if (canvasScope === 'full' && displayedSubgraph.nodes.length > 10) {
+      return computeFocusedSubgraphPositions(displayedSubgraph.nodes, displayedSubgraph.edges, 6);
+    }
+    return null;
   }, [canvasScope, displayedSubgraph.nodes, displayedSubgraph.edges]);
 
   const displayedNodeIdsRef = useRef<Set<string>>(new Set());
@@ -1761,7 +1796,7 @@ export function MetricDagStudioPanel({
         graphKind: 'metric',
         status,
         canDrillDown,
-        drillDownLabel: canDrillDown ? '下钻算子' : undefined,
+        drillDownLabel: canDrillDown ? '查看算子' : undefined,
         summary: {
           metricId: cfg?.metricId,
           militaryLevel: cfg?.militaryLevel ?? 'MOP',
@@ -1776,7 +1811,7 @@ export function MetricDagStudioPanel({
           badgeText: cfg?.militaryLevel,
           latencyMs: exec?.latencyMs,
           cacheHit: exec?.cacheHit,
-          missingDataReason: exec?.missingDataReason,
+          missingDataReason: formatMetricDiagnosticText(exec?.missingDataReason),
         },
       };
     });
@@ -2064,10 +2099,21 @@ export function MetricDagStudioPanel({
     }> = [];
     const seenMetricKeys = new Set<string>();
 
+    const globalNodeByRef = new Map<string, MetricDagNode>();
+    for (const g of sortedGraphs) {
+      for (const n of g.nodes) {
+        if (!globalNodeByRef.has(n.id)) globalNodeByRef.set(n.id, n);
+        if (n.metricConfig?.metricId && !globalNodeByRef.has(n.metricConfig.metricId)) {
+          globalNodeByRef.set(n.metricConfig.metricId, n);
+        }
+      }
+    }
+
     for (const g of sortedGraphs) {
       const nodeById = new Map(g.nodes.map((n) => [n.id, n]));
-      const gNodeByMetricId = new Map<string, MetricDagNode>();
+      const gNodeByMetricId = new Map<string, MetricDagNode>(globalNodeByRef);
       for (const n of g.nodes) {
+        gNodeByMetricId.set(n.id, n);
         if (n.metricConfig?.metricId) gNodeByMetricId.set(n.metricConfig.metricId, n);
       }
       const incomingMap = new Map<string, Array<{ edge: DagEdge; sourceNode?: MetricDagNode }>>();
@@ -2192,11 +2238,11 @@ export function MetricDagStudioPanel({
   }, [activeGraph.nodes]);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100">
+    <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100">
       {viewMode === 'list' ? (
         <>
           {/* 统一单行紧凑顶栏：库徽章 + 图集 + 计数 + 定位指标 | 能力域 + 层次 + 搜索 + 试算 + 新建指标 + 更多 ▾ */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
                 <Layers className="h-3.5 w-3.5" />
@@ -2285,10 +2331,14 @@ export function MetricDagStudioPanel({
                 type="button"
                 onClick={() => void handleExecuteAllGraphs()}
                 disabled={executing || allMetricItems.length === 0}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 transition cursor-pointer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60 transition cursor-pointer"
               >
-                <Play className="h-3.5 w-3.5" />
-                <span>{executing ? '计算中...' : '试算'}</span>
+                {executing ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                <span>{executing ? '试算中…' : '试算'}</span>
               </button>
 
               <button
@@ -2377,11 +2427,11 @@ export function MetricDagStudioPanel({
             !sideComparison &&
             allMetricItems.length > 0 &&
             !coldStartBannerDismissed && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-emerald-950/30 px-3.5 py-2 text-xs text-cyan-200">
+              <div className="shrink-0 flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-emerald-950/30 px-3.5 py-2 text-xs text-cyan-200">
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 shrink-0 text-cyan-400 animate-pulse" />
                   <span>
-                    二库指标库已就绪（共 {allMetricItems.length} 项）。点击任意指标进入画布编排，或点击右侧
+                    共 {allMetricItems.length} 项指标，点击任意指标可进入画布编排，或点击右侧
                     <button
                       type="button"
                       onClick={() => void handleExecuteAllGraphs()}
@@ -2407,7 +2457,7 @@ export function MetricDagStudioPanel({
 
           {banner && (
             <div
-              className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+              className={`shrink-0 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
                 banner.kind === 'error'
                   ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
                   : banner.kind === 'warn'
@@ -2435,13 +2485,13 @@ export function MetricDagStudioPanel({
             </div>
           )}
 
-          {/* 5 核心列指标清单表（响应式限高内滚动） */}
+          {/* 5 核心列指标清单表（列表内独立垂直与横向滚动） */}
           <div
             ref={listScrollRef}
             onScroll={(e) => {
               savedListScrollTopRef.current = e.currentTarget.scrollTop;
             }}
-            className="max-h-[calc(100dvh-200px)] min-h-[380px] overflow-auto rounded-xl border border-[#30363d] bg-[#161b22]"
+            className="flex-1 min-h-0 overflow-auto rounded-xl border border-[#30363d] bg-[#161b22]"
           >
             <table className="w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-[#30363d] bg-[#161b22] text-[11px] font-medium text-slate-400">
@@ -2708,7 +2758,7 @@ export function MetricDagStudioPanel({
           className={
             isCanvasFullscreen
               ? 'fixed inset-0 z-50 flex flex-col gap-2 bg-[#0d1117] p-2.5 text-slate-100 overflow-hidden'
-              : 'flex flex-1 flex-col gap-2.5 h-[calc(100dvh-124px)] min-h-[640px] overflow-hidden'
+              : 'flex flex-1 min-h-0 flex-col gap-2.5 overflow-hidden'
           }
         >
           {/* 画布顶栏：← 返回指标列表 + 作用域切换胶囊 | 试算 + 保存 + 更多 ▾ + 全屏 */}
@@ -2853,11 +2903,11 @@ export function MetricDagStudioPanel({
             !sideComparison &&
             allMetricItems.length > 0 &&
             !coldStartBannerDismissed && (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-emerald-950/30 px-3.5 py-2 text-xs text-cyan-200">
+              <div className="shrink-0 flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-emerald-950/30 px-3.5 py-2 text-xs text-cyan-200">
                 <div className="flex items-center gap-2">
                   <Sparkles className="h-4 w-4 shrink-0 text-cyan-400 animate-pulse" />
                   <span>
-                    二库指标库已就绪（共 {allMetricItems.length} 项）。点击任意指标进入画布编排，或点击右侧
+                    共 {allMetricItems.length} 项指标，点击任意指标可进入画布编排，或点击右侧
                     <button
                       type="button"
                       onClick={() => void handleExecuteAllGraphs()}
@@ -2883,7 +2933,7 @@ export function MetricDagStudioPanel({
 
           {banner && (
             <div
-              className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+              className={`shrink-0 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
                 banner.kind === 'error'
                   ? 'border-rose-500/60 bg-rose-950/60 text-rose-200'
                   : banner.kind === 'warn'
@@ -2912,11 +2962,11 @@ export function MetricDagStudioPanel({
           )}
 
           {/* 主体三段布局：左侧可折叠窄组件栏 + 中央 DAG 画布 + 右侧双 Tab 节点抽屉 */}
-          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden lg:flex-row">
-            {/* 左侧可折叠窄组件栏（对齐一库画布左侧栏体验） */}
+          <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden md:flex-row">
+            {/* 左侧可折叠窄组件栏 */}
             <aside
               className={`flex shrink-0 flex-col rounded-xl border border-[#30363d] bg-[#161b22] transition-all duration-200 ${
-                leftPaletteCollapsed ? 'w-full lg:w-12 p-1.5 items-center gap-2' : 'w-full lg:w-44 p-2.5 gap-2.5'
+                leftPaletteCollapsed ? 'w-full md:w-12 p-1.5 items-center gap-2' : 'w-full md:w-44 p-2.5 gap-2.5'
               }`}
             >
               <div
@@ -2946,8 +2996,8 @@ export function MetricDagStudioPanel({
               <div
                 className={
                   leftPaletteCollapsed
-                    ? 'flex flex-row lg:flex-col items-center gap-1.5 w-full justify-center'
-                    : 'grid grid-cols-3 lg:grid-cols-1 gap-2'
+                    ? 'flex flex-row md:flex-col items-center gap-1.5 w-full justify-center'
+                    : 'grid grid-cols-3 md:grid-cols-1 gap-2'
                 }
               >
                 {(
@@ -2955,7 +3005,7 @@ export function MetricDagStudioPanel({
                     {
                       mode: 'from_operator' as const,
                       title: '算子引用',
-                      desc: '引用一库实证算子',
+                      desc: '引用底层算子',
                       icon: Database,
                       cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200 hover:border-cyan-400/70',
                       iconCls: 'text-cyan-400',
@@ -2963,7 +3013,7 @@ export function MetricDagStudioPanel({
                     {
                       mode: 'from_metric_agg' as const,
                       title: '二次聚合',
-                      desc: '分组与标量归约',
+                      desc: '分组与全表汇总',
                       icon: Layers,
                       cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/70',
                       iconCls: 'text-emerald-400',
@@ -3049,7 +3099,7 @@ export function MetricDagStudioPanel({
                   }
                 }}
                 quickSpawnOptions={[
-                  { type: 'from_metric_agg', label: '二次聚合指标', description: '分组与标量归约' },
+                  { type: 'from_metric_agg', label: '二次聚合指标', description: '分组与全表汇总' },
                   { type: 'from_metric_formula', label: '复合公式指标', description: '多指标代数衍生' },
                 ]}
                 onQuickSpawn={(sourceNodeId, targetType) => {
@@ -3078,7 +3128,7 @@ export function MetricDagStudioPanel({
             {/* 右侧指标节点配置抽屉（双 Tab：基础配置 | 算子取数预览） */}
             <aside
               data-inspector-drawer="true"
-              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] lg:w-[410px] xl:w-[440px]"
+              className="flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22] md:w-[340px] lg:w-[400px] xl:w-[440px]"
             >
               <div className="flex items-center justify-between border-b border-[#30363d] bg-[#0d1117]/80 px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
@@ -3101,7 +3151,7 @@ export function MetricDagStudioPanel({
                       className="inline-flex shrink-0 items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200 hover:bg-cyan-500/25 transition cursor-pointer"
                     >
                       <ArrowDownRight className="h-3 w-3" />
-                      <span>下钻算子</span>
+                      <span>查看算子</span>
                     </button>
                   )}
               </div>
@@ -3268,7 +3318,7 @@ export function MetricDagStudioPanel({
                             }}
                             className="w-full rounded border border-[#30363d] bg-[#161b22] px-2 py-1.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
                           >
-                            <option value="">-- 请选择一库实证算子 --</option>
+                            <option value="">-- 请选择算子 --</option>
                             {selectedNode.metricConfig?.sourceRef &&
                               !operatorMap.has(selectedNode.metricConfig.sourceRef) && (
                                 <option value={selectedNode.metricConfig.sourceRef}>
@@ -3664,7 +3714,7 @@ export function MetricDagStudioPanel({
                             <div className="flex items-start gap-1.5 rounded border border-rose-500/40 bg-rose-950/40 p-2 text-[11px] text-rose-200">
                               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
                               <span>
-                                {selectedExec.missingDataReason ||
+                                {formatMetricDiagnosticText(selectedExec.missingDataReason) ||
                                   '数据缺失：上游数据源或字段未就绪'}
                               </span>
                             </div>

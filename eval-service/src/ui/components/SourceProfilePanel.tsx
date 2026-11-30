@@ -227,7 +227,7 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
       yAxis: {
         type: 'category',
         data: discovered.map((t) => t.name),
-        axisLabel: { color: '#e2e8f0', fontSize: 11, width: 132, overflow: 'truncate' },
+        axisLabel: { color: '#e2e8f0', fontSize: 11, interval: 0, width: 144, overflow: 'truncate' },
       },
       series: [
         {
@@ -508,11 +508,23 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
           </div>
 
           <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 min-w-0">
-            <div className="text-xs font-medium text-slate-300 mb-1">
-              本局已导出 CSV 表真实行数分布
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <div className="text-xs font-medium text-slate-300">
+                本局已导出 CSV 表真实行数分布
+              </div>
+              {csvProfile.discoveredFileCount > 0 && (
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  {csvProfile.discoveredFileCount} 张活跃表
+                </span>
+              )}
             </div>
             {csvProfile.discoveredFileCount > 0 ? (
-              <EChartPanel option={csvRowsBarOption} height={260} />
+              <div className="max-h-[300px] overflow-y-auto pr-1">
+                <EChartPanel
+                  option={csvRowsBarOption}
+                  height={Math.max(260, csvProfile.discoveredFileCount * 24)}
+                />
+              </div>
             ) : (
               <div className="h-[260px] flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400 gap-2">
                 <FileSpreadsheet className="w-8 h-8 text-slate-600" />
@@ -586,16 +598,16 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
                 <th scope="col" className="px-2.5 py-2 font-medium">
                   本局状态
                 </th>
-                <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col">
+                <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col whitespace-nowrap">
                   行数 / 体积 / BOM
                 </th>
-                <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col">
+                <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col whitespace-nowrap">
                   列对齐 (实有/规范)
                 </th>
                 <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col">
                   关联算子
                 </th>
-                <th scope="col" className="px-2.5 py-2 font-medium text-right">
+                <th scope="col" className="px-2.5 py-2 font-medium text-right sticky right-0 z-10 bg-[#0b111c] shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)]">
                   查看
                 </th>
               </tr>
@@ -627,7 +639,7 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
                         {pm.label}
                       </span>
                     </td>
-                    <td className="px-2.5 py-2 align-top hide-narrow-col font-mono text-slate-300">
+                    <td className="px-2.5 py-2 align-top hide-narrow-col font-mono text-slate-300 whitespace-nowrap">
                       {t.fileNames.length > 0 ? (
                         <>
                           <div>
@@ -641,7 +653,7 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
                         <span className="text-slate-600">—</span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 align-top hide-narrow-col">
+                    <td className="px-2.5 py-2 align-top hide-narrow-col whitespace-nowrap">
                       <div className="font-mono text-slate-300">
                         {t.actualHeaders.length > 0
                           ? `${t.actualHeaders.length} 列 / 规范 ${t.expectedHeaders.length} 列`
@@ -684,7 +696,7 @@ export function SourceProfilePanel({ runId, runSummary }: SourceProfilePanelProp
                         <span className="text-slate-600">—</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 align-top text-right whitespace-nowrap">
+                    <td className="px-3 py-2 align-top text-right whitespace-nowrap sticky right-0 z-10 bg-[#0b111c] shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)]">
                       <div className="inline-flex gap-1">
                         <button
                           type="button"

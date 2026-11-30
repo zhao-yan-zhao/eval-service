@@ -25,6 +25,7 @@ import {
 } from 'react';
 import {
   evalApi,
+  formatRunDisplayName,
   type F1OutputCatalog,
   type StoredRunSummary,
   type StructuredSimEvent,
@@ -183,14 +184,14 @@ export function DataExplorerView({
           setOperatorDbStats(res.stats);
           setDbNotice({
             kind: 'ok',
-            text: `已成功切换算子标准库至「${res.activeDb}」，36项核心算子与指标体系已独立重载，想定推演数据不受任何影响！`,
+            text: `已切换算子库至「${res.activeDb}」，${res.stats?.counts?.builtinOperators ?? ''} 项算子与指标配置已独立加载，推演记录保持不变。`,
           });
         } else {
           setActiveScenarioDbName(res.activeDb);
           setScenarioDbStats(res.stats);
           setDbNotice({
             kind: 'ok',
-            text: `已成功切换想定推演数据至「${res.activeDb}」，推演运行记录与事件链已独立重载，算子库不受任何影响！`,
+            text: `已切换推演库至「${res.activeDb}」，推演记录与事件表已独立加载，算子库配置保持不变。`,
           });
         }
         await onRefresh();
@@ -234,7 +235,7 @@ export function DataExplorerView({
           setActiveScenarioDbName(res.created);
           setDbNotice({
             kind: 'ok',
-            text: `已新建并激活空白想定推演库「${res.created}」！可在本库中独立导入推演场次与分析。`,
+            text: `已新建并启用空白想定库「${res.created}」，可独立导入推演场次。`,
           });
         }
         await onRefresh();
@@ -264,13 +265,13 @@ export function DataExplorerView({
           setActiveOperatorDbName(res.cloned);
           setDbNotice({
             kind: 'ok',
-            text: `已将当前算子标准库另存为「${res.cloned}」并热切换！继承全部 36 项物理算子与指标体系，后续修改完全隔离。`,
+            text: `已将当前算子库另存为「${res.cloned}」并切换，后续修改相互隔离。`,
           });
         } else {
           setActiveScenarioDbName(res.cloned);
           setDbNotice({
             kind: 'ok',
-            text: `已将当前想定推演数据另存为「${res.cloned}」并热切换！继承全部推演轨迹与事件历史。`,
+            text: `已将当前想定推演库另存为「${res.cloned}」并切换。`,
           });
         }
         await onRefresh();
@@ -309,10 +310,10 @@ export function DataExplorerView({
       if (res.ok) {
         if (type === 'operator') {
           setActiveOperatorDbName(res.uploaded);
-          setDbNotice({ kind: 'ok', text: `成功导入算子标准库「${res.uploaded}」并已激活！` });
+          setDbNotice({ kind: 'ok', text: `已导入算子库「${res.uploaded}」并启用。` });
         } else {
           setActiveScenarioDbName(res.uploaded);
-          setDbNotice({ kind: 'ok', text: `成功导入想定推演库「${res.uploaded}」并已激活！` });
+          setDbNotice({ kind: 'ok', text: `已导入想定库「${res.uploaded}」并启用。` });
         }
         await onRefresh();
         await refreshDatabases();
@@ -338,7 +339,7 @@ export function DataExplorerView({
       await refreshMetadata();
       setDbNotice({
         kind: 'ok',
-        text: `已手动加载内置推演样例：包含 GJ-11 BVR 实测 CSV 与 BS 状态帧，当前想定库已有 ${res.runsCount} 场推演记录！`,
+        text: `已加载内置推演样例（GJ-11 BVR CSV 与 BS 状态帧），当前想定库共 ${res.runsCount} 场记录。`,
       });
       if (res.runsCount > 0) {
         onSelectRun('gj11_pl15_bvr_real');
@@ -559,24 +560,54 @@ export function DataExplorerView({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-slate-300 shrink-0">
-            <span className="text-[#8b949e] shrink-0 whitespace-nowrap">推演样本：</span>
-            <select
-              aria-label="选择要剖析的推演 Run"
-              value={selectedRunId}
-              onChange={(e) => onSelectRun(e.target.value)}
-              className="px-2.5 py-1.5 rounded-md bg-[#0f141a] border border-[#30363d] text-xs text-slate-100 max-w-[260px] truncate"
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 min-w-0 max-w-full">
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => {
+                setImporting(true);
+                setImportMsg(null);
+                void evalApi
+                  .syncFromF1Proxy(false)
+                  .then(async (res) => {
+                    await onRefresh();
+                    setImportMsg({
+                      kind: 'ok',
+                      text: `F1-AI 归档同步完成：新增 ${res.created} 局，跳过 ${res.skipped} 局${res.failed ? `，失败 ${res.failed} 局` : ''}。`,
+                    });
+                  })
+                  .catch((err) => {
+                    setImportMsg({
+                      kind: 'err',
+                      text: err instanceof Error ? err.message : String(err),
+                    });
+                  })
+                  .finally(() => setImporting(false));
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-50"
             >
-              {runs.length === 0 ? (
-                <option value="">（当前想定库无推演样本）</option>
-              ) : (
-                runs.map((r) => (
-                  <option key={r.runId} value={r.runId}>
-                    {r.scenarioName} ({r.sourceKind === 'csv_dir' ? 'CSV 目录' : r.sourceKind === 'jsonl_file' ? 'JSONL 状态帧' : r.sourceKind})
-                  </option>
-                ))
-              )}
-            </select>
+              <RefreshCw className={`h-3.5 w-3.5 ${importing ? 'animate-spin' : ''}`} />
+              <span>同步 F1-AI 归档</span>
+            </button>
+            <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+              <span className="text-[#8b949e] shrink-0 whitespace-nowrap">推演样本：</span>
+              <select
+                aria-label="选择要剖析的推演 Run"
+                value={selectedRunId}
+                onChange={(e) => onSelectRun(e.target.value)}
+                className="px-2.5 py-1.5 rounded-md bg-[#0f141a] border border-[#30363d] text-xs text-slate-100 max-w-[190px] sm:max-w-[260px] truncate"
+              >
+                {runs.length === 0 ? (
+                  <option value="">（当前想定库无推演样本）</option>
+                ) : (
+                  runs.map((r) => (
+                    <option key={r.runId} value={r.runId}>
+                      {formatRunDisplayName(r, runs)} ({r.sourceKind === 'csv_dir' ? 'CSV 目录' : r.sourceKind === 'jsonl_file' ? 'JSONL 状态帧' : r.sourceKind})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
         </div>
 
@@ -652,7 +683,7 @@ export function DataExplorerView({
                 <span className="text-slate-400">标准评估资产库:</span>
                 <span className="font-mono font-bold text-cyan-300">{activeOperatorDbName || 'operators.db'}</span>
                 <span className="text-[11px] text-slate-400">
-                  ({operatorDbStats?.counts?.builtinOperators ?? 36} 算子 · {operatorDbStats?.counts?.systems ?? 4} 体系)
+                  ({operatorDbStats?.counts?.builtinOperators ?? '—'} 算子 · {operatorDbStats?.counts?.systems ?? '—'} 体系 · {operatorDbStats?.dbPath && scenarioDbStats?.dbPath && operatorDbStats.dbPath !== scenarioDbStats.dbPath ? '已隔离' : '单库共用'})
                 </span>
               </div>
             </div>
@@ -661,10 +692,10 @@ export function DataExplorerView({
               type="button"
               onClick={() => onOpenSettings?.('database')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 text-xs font-medium transition"
-              title="前往系统设置中心进行双库切换、新建、克隆与快照管理"
+              title="前往系统配置中心进行库切换、新建、克隆与备份"
             >
               <Settings className="w-3.5 h-3.5 text-cyan-400" />
-              <span>管理/切换物理双库 ↗</span>
+              <span>切换/管理存储库</span>
             </button>
           </section>
 
@@ -672,7 +703,7 @@ export function DataExplorerView({
       <section className="rounded-lg border border-[#2a313c] bg-[#161b22] p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-[#8b949e]">
-            如需添加外部目录或切换全局默认测试数据，请使用页面右上角「测试数据」配置中心。
+            如需添加外部目录或切换默认样本，请点击顶部「推演样本」或右上角「系统配置」。
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -787,7 +818,16 @@ export function DataExplorerView({
             </div>
           </div>
 
-          <EChartPanel option={trackChartOption} height={310} />
+          {tracks.length === 0 ? (
+            <div className="h-[310px] rounded border border-dashed border-[#2a313c] bg-[#0f141a]/60 flex flex-col items-center justify-center text-center px-6 text-xs text-[#8b949e] gap-1.5">
+              <div className="text-slate-300 font-medium">当前推演库中暂无已入库航迹点</div>
+              <p className="max-w-md leading-relaxed">
+                本视图展示保存在 SQLite 中的平台航迹（来自 JSONL 状态帧）；纯 CSV 目录原始文件请切换至「单局源文件剖析」标签查看。
+              </p>
+            </div>
+          ) : (
+            <EChartPanel option={trackChartOption} height={310} />
+          )}
 
           {/* 高亮单机关键事件时序时间点卡片 */}
           {selectedUnitId && (
@@ -821,10 +861,10 @@ export function DataExplorerView({
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold text-amber-300">
               <AlertTriangle className="h-4 w-4 text-amber-400" />
-              字段契约与实测偏差说明 (D1–D9)
+              字段说明与偏差备注 (D1–D9)
             </h3>
             <span className="text-[11px] text-slate-400">
-              详见「输出字段规范」全局字典
+              详见「字段规范」
             </span>
           </div>
           <div className="max-h-[310px] space-y-1.5 overflow-y-auto pr-1 text-xs">
@@ -893,20 +933,28 @@ export function DataExplorerView({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#262d38]">
-              {events.map((ev) => (
-                <tr key={ev.eventId} className="hover:bg-[#1c2128]">
-                  <td className="tabular-nums whitespace-nowrap px-3 py-1.5 font-mono text-blue-300">
-                    {ev.clockText}
+              {events.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-xs text-[#8b949e]">
+                    当前 Run 暂无已入库的 <span className="font-mono text-slate-300">simulation_events</span> 事件记录；若当前为 CSV 原始目录，可在「单局源文件剖析」查看全表内容。
                   </td>
-                  <td className="whitespace-nowrap px-3 py-1.5 text-slate-300">{ev.side ?? '—'}</td>
-                  <td className="whitespace-nowrap px-3 py-1.5 font-mono text-amber-300">{ev.kind}</td>
-                  <td className="px-3 py-1.5 text-slate-100">
-                    {ev.subject ?? '—'}
-                    {ev.object ? ` -> ${ev.object}` : ''}
-                  </td>
-                  <td className="px-3 py-1.5 font-mono text-[#8b949e] hide-narrow-col">{ev.ref}</td>
                 </tr>
-              ))}
+              ) : (
+                events.map((ev) => (
+                  <tr key={ev.eventId} className="hover:bg-[#1c2128]">
+                    <td className="tabular-nums whitespace-nowrap px-3 py-1.5 font-mono text-blue-300">
+                      {ev.clockText}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-slate-300">{ev.side ?? '—'}</td>
+                    <td className="whitespace-nowrap px-3 py-1.5 font-mono text-amber-300">{ev.kind}</td>
+                    <td className="px-3 py-1.5 text-slate-100">
+                      {ev.subject ?? '—'}
+                      {ev.object ? ` -> ${ev.object}` : ''}
+                    </td>
+                    <td className="px-3 py-1.5 font-mono text-[#8b949e] hide-narrow-col">{ev.ref}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

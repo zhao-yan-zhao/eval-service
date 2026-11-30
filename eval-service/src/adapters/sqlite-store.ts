@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
+  EvalSummaryV2,
   EffectDefinition,
   EvaluationDagOutput,
   EvaluationSystemDag,
@@ -215,6 +216,93 @@ export interface StoredV4StudyRecord extends StoredV4StudySummary {
   comparison?: Record<string, unknown>;
 }
 
+// ──────────────────── V5 F1-AI 双向桥接记录 ────────────────────
+
+export type F1IngestJobStatus =
+  | 'queued'
+  | 'ingesting'
+  | 'health_checking'
+  | 'binding'
+  | 'evaluating'
+  | 'feedback'
+  | 'done'
+  | 'degraded'
+  | 'failed'
+  | 'canceled';
+
+export type F1LinkKind =
+  | 'run'
+  | 'evaluation'
+  | 'study'
+  | 'feedback'
+  | 'archive'
+  | 'latest_summary';
+
+export interface F1TaskBindingRecord {
+  sourceInstance: string;
+  taskId: string;
+  roundId: string;
+  roundNumber: number;
+  baseRoundId?: string | null;
+  taskName?: string | null;
+  stage?: number | null;
+  sessionId?: string | null;
+  conversationId?: string | null;
+  goalText?: string | null;
+  criteria?: unknown;
+  experimentVars?: unknown;
+  systemId?: string | null;
+  systemVersion?: string | null;
+  focusSide?: string | null;
+  scenarioPath?: string | null;
+  scenarioName?: string | null;
+  boundBy?: string | null;
+  boundAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface F1TaskLinkRecord {
+  identityKey: string;
+  sourceInstance: string;
+  taskId: string;
+  roundId: string;
+  roundNumber?: number | null;
+  runId?: string | null;
+  evalId?: string | null;
+  studyId?: string | null;
+  linkKind: F1LinkKind;
+  systemId?: string | null;
+  systemVersion?: string | null;
+  focusSide?: string | null;
+  isLatest: boolean;
+  healthReport?: unknown;
+  feedback?: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface F1IngestJobRecord {
+  jobId: string;
+  identityKey: string;
+  sourceInstance: string;
+  taskId: string;
+  roundId: string;
+  runId?: string | null;
+  status: F1IngestJobStatus;
+  stage: string;
+  progress: number;
+  evalId?: string | null;
+  studyId?: string | null;
+  healthReport?: unknown;
+  warnings?: string[];
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  payloadHash?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RealtimeJudgementCard {
   cardId: string;
   runId: string;
@@ -278,10 +366,13 @@ export class EvalSqliteStore {
     this.db.exec('PRAGMA busy_timeout = 10000;');
     this.lastBackupPath = backupLegacyDatabaseIfNeeded(this.db, dbPath, existedOnDisk);
     this.initSchema();
-    runSchemaMigrations(this.db, dbPath, {
+    const migration = runSchemaMigrations(this.db, dbPath, {
       existedOnDisk,
       backupPath: this.lastBackupPath,
     });
+    if (migration.backupPath) {
+      this.lastBackupPath = migration.backupPath;
+    }
 
     // 如果库已标记为全新空白库（is_blank=1），绝不自动写入预置数据；
     // 否则若尚未初始化或内置种子版本落后，执行幂等增量补种（INSERT OR IGNORE）
@@ -1207,6 +1298,11 @@ export class EvalSqliteStore {
 
   deleteV4Evaluation(evalId: string): boolean {
     const info = this.db.prepare('DELETE FROM v4_eval_results WHERE eval_id = ?').run(evalId);
+    try {
+      this.db.prepare('DELETE FROM v4_eval_feedback WHERE eval_id = ?').run(evalId);
+    } catch {
+      // 4.1 旧库可能尚无该表；忽略
+    }
     return info.changes > 0;
   }
 
@@ -2234,6 +2330,335 @@ export class EvalSqliteStore {
       dbBytes = fs.statSync(this.dbPath).size;
     }
     return { dbPath: this.dbPath, dbBytes, counts };
+  }
+
+  // ──────────────────── V5 F1-AI 双向桥接 CRUD ────────────────────
+
+  saveF1TaskBinding(record: F1TaskBindingRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO f1_task_bindings (
+          source_instance, task_id, round_id, round_number, base_round_id, task_name,
+          stage, session_id, conversation_id, goal_text, criteria_json, experiment_vars_json,
+          system_id, system_version, focus_side, scenario_path, scenario_name,
+          bound_by, bound_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.sourceInstance || 'local',
+        record.taskId,
+        record.roundId,
+        Number(record.roundNumber) || 1,
+        record.baseRoundId ?? null,
+        record.taskName ?? null,
+        record.stage ?? null,
+        record.sessionId ?? null,
+        record.conversationId ?? null,
+        record.goalText ?? null,
+        record.criteria === undefined ? null : JSON.stringify(record.criteria),
+        record.experimentVars === undefined ? null : JSON.stringify(record.experimentVars),
+        record.systemId ?? null,
+        record.systemVersion ?? null,
+        record.focusSide ?? null,
+        record.scenarioPath ?? null,
+        record.scenarioName ?? null,
+        record.boundBy ?? null,
+        record.boundAt ?? null,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  getF1TaskBinding(
+    sourceInstance: string,
+    taskId: string,
+    roundId: string,
+  ): F1TaskBindingRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM f1_task_bindings
+         WHERE source_instance = ? AND task_id = ? AND round_id = ?`,
+      )
+      .get(sourceInstance || 'local', taskId, roundId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      sourceInstance: String(r.source_instance),
+      taskId: String(r.task_id),
+      roundId: String(r.round_id),
+      roundNumber: Number(r.round_number ?? 1),
+      baseRoundId: r.base_round_id ? String(r.base_round_id) : null,
+      taskName: r.task_name ? String(r.task_name) : null,
+      stage: r.stage === null || r.stage === undefined ? null : Number(r.stage),
+      sessionId: r.session_id ? String(r.session_id) : null,
+      conversationId: r.conversation_id ? String(r.conversation_id) : null,
+      goalText: r.goal_text ? String(r.goal_text) : null,
+      criteria: r.criteria_json ? JSON.parse(String(r.criteria_json)) : undefined,
+      experimentVars: r.experiment_vars_json
+        ? JSON.parse(String(r.experiment_vars_json))
+        : undefined,
+      systemId: r.system_id ? String(r.system_id) : null,
+      systemVersion: r.system_version ? String(r.system_version) : null,
+      focusSide: r.focus_side ? String(r.focus_side) : null,
+      scenarioPath: r.scenario_path ? String(r.scenario_path) : null,
+      scenarioName: r.scenario_name ? String(r.scenario_name) : null,
+      boundBy: r.bound_by ? String(r.bound_by) : null,
+      boundAt: r.bound_at ? String(r.bound_at) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  saveF1TaskLink(record: F1TaskLinkRecord): void {
+    const now = record.updatedAt || new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      if (record.isLatest) {
+        this.db
+          .prepare(
+            `UPDATE f1_task_links SET is_latest = 0, updated_at = ?
+             WHERE source_instance = ? AND task_id = ? AND round_id = ?
+               AND link_kind = ? AND is_latest = 1 AND identity_key <> ?`,
+          )
+          .run(now, record.sourceInstance, record.taskId, record.roundId, record.linkKind, record.identityKey);
+      }
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO f1_task_links (
+            identity_key, source_instance, task_id, round_id, round_number,
+            run_id, eval_id, study_id, link_kind, system_id, system_version, focus_side,
+            is_latest, health_report_json, feedback_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.identityKey,
+          record.sourceInstance,
+          record.taskId,
+          record.roundId,
+          record.roundNumber ?? null,
+          record.runId ?? null,
+          record.evalId ?? null,
+          record.studyId ?? null,
+          record.linkKind,
+          record.systemId ?? null,
+          record.systemVersion ?? null,
+          record.focusSide ?? null,
+          record.isLatest ? 1 : 0,
+          record.healthReport === undefined ? null : JSON.stringify(record.healthReport),
+          record.feedback === undefined ? null : JSON.stringify(record.feedback),
+          record.createdAt,
+          now,
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listF1TaskLinks(
+    sourceInstance: string,
+    taskId: string,
+    roundId: string,
+    linkKind?: F1LinkKind,
+  ): F1TaskLinkRecord[] {
+    const rows = (
+      linkKind
+        ? this.db
+            .prepare(
+              `SELECT * FROM f1_task_links
+               WHERE source_instance = ? AND task_id = ? AND round_id = ? AND link_kind = ?
+               ORDER BY created_at DESC`,
+            )
+            .all(sourceInstance, taskId, roundId, linkKind)
+        : this.db
+            .prepare(
+              `SELECT * FROM f1_task_links
+               WHERE source_instance = ? AND task_id = ? AND round_id = ?
+               ORDER BY created_at DESC`,
+            )
+            .all(sourceInstance, taskId, roundId)
+    ) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      identityKey: String(r.identity_key),
+      sourceInstance: String(r.source_instance),
+      taskId: String(r.task_id),
+      roundId: String(r.round_id),
+      roundNumber: r.round_number === null || r.round_number === undefined ? null : Number(r.round_number),
+      runId: r.run_id ? String(r.run_id) : null,
+      evalId: r.eval_id ? String(r.eval_id) : null,
+      studyId: r.study_id ? String(r.study_id) : null,
+      linkKind: String(r.link_kind) as F1LinkKind,
+      systemId: r.system_id ? String(r.system_id) : null,
+      systemVersion: r.system_version ? String(r.system_version) : null,
+      focusSide: r.focus_side ? String(r.focus_side) : null,
+      isLatest: Number(r.is_latest) === 1,
+      healthReport: r.health_report_json ? JSON.parse(String(r.health_report_json)) : undefined,
+      feedback: r.feedback_json ? JSON.parse(String(r.feedback_json)) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  getLatestF1TaskLink(
+    sourceInstance: string,
+    taskId: string,
+    roundId: string,
+    linkKind: F1LinkKind,
+  ): F1TaskLinkRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT * FROM f1_task_links
+         WHERE source_instance = ? AND task_id = ? AND round_id = ?
+           AND link_kind = ? AND is_latest = 1
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(sourceInstance, taskId, roundId, linkKind) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      identityKey: String(r.identity_key),
+      sourceInstance: String(r.source_instance),
+      taskId: String(r.task_id),
+      roundId: String(r.round_id),
+      roundNumber: r.round_number === null || r.round_number === undefined ? null : Number(r.round_number),
+      runId: r.run_id ? String(r.run_id) : null,
+      evalId: r.eval_id ? String(r.eval_id) : null,
+      studyId: r.study_id ? String(r.study_id) : null,
+      linkKind: String(r.link_kind) as F1LinkKind,
+      systemId: r.system_id ? String(r.system_id) : null,
+      systemVersion: r.system_version ? String(r.system_version) : null,
+      focusSide: r.focus_side ? String(r.focus_side) : null,
+      isLatest: Number(r.is_latest) === 1,
+      healthReport: r.health_report_json ? JSON.parse(String(r.health_report_json)) : undefined,
+      feedback: r.feedback_json ? JSON.parse(String(r.feedback_json)) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  saveF1IngestJob(record: F1IngestJobRecord): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO f1_ingest_jobs (
+          job_id, identity_key, source_instance, task_id, round_id, run_id,
+          status, stage, progress, eval_id, study_id,
+          health_report_json, warnings_json, error_code, error_message, payload_hash,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        record.jobId,
+        record.identityKey,
+        record.sourceInstance,
+        record.taskId,
+        record.roundId,
+        record.runId ?? null,
+        record.status,
+        record.stage,
+        Math.max(0, Math.min(1, Number(record.progress) || 0)),
+        record.evalId ?? null,
+        record.studyId ?? null,
+        record.healthReport === undefined ? null : JSON.stringify(record.healthReport),
+        JSON.stringify(record.warnings ?? []),
+        record.errorCode ?? null,
+        record.errorMessage ?? null,
+        record.payloadHash ?? null,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  getF1IngestJob(jobId: string): F1IngestJobRecord | null {
+    const r = this.db
+      .prepare('SELECT * FROM f1_ingest_jobs WHERE job_id = ?')
+      .get(jobId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      jobId: String(r.job_id),
+      identityKey: String(r.identity_key),
+      sourceInstance: String(r.source_instance),
+      taskId: String(r.task_id),
+      roundId: String(r.round_id),
+      runId: r.run_id ? String(r.run_id) : null,
+      status: String(r.status) as F1IngestJobStatus,
+      stage: String(r.stage),
+      progress: Number(r.progress ?? 0),
+      evalId: r.eval_id ? String(r.eval_id) : null,
+      studyId: r.study_id ? String(r.study_id) : null,
+      healthReport: r.health_report_json ? JSON.parse(String(r.health_report_json)) : undefined,
+      warnings: r.warnings_json ? (JSON.parse(String(r.warnings_json)) as string[]) : [],
+      errorCode: r.error_code ? String(r.error_code) : null,
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      payloadHash: r.payload_hash ? String(r.payload_hash) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  findF1IngestJobByIdentity(identityKey: string): F1IngestJobRecord | null {
+    const r = this.db
+      .prepare(
+        `SELECT job_id FROM f1_ingest_jobs
+         WHERE identity_key = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(identityKey) as { job_id?: string } | undefined;
+    return r?.job_id ? this.getF1IngestJob(String(r.job_id)) : null;
+  }
+
+  /** 服务重启恢复：列出未到达终态的 job（用于标记 interrupted） */
+  listActiveF1IngestJobs(limit = 200): F1IngestJobRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT job_id FROM f1_ingest_jobs
+         WHERE status IN ('queued','ingesting','health_checking','binding','evaluating','feedback')
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(1000, Math.floor(limit)))) as Array<{ job_id: string }>;
+    return rows
+      .map((row) => this.getF1IngestJob(String(row.job_id)))
+      .filter((job): job is F1IngestJobRecord => Boolean(job));
+  }
+
+  saveV4EvalFeedback(evalId: string, feedback: unknown, createdAt = new Date().toISOString()): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO v4_eval_feedback (eval_id, feedback_json, created_at)
+         VALUES (?, ?, ?)`,
+      )
+      .run(evalId, JSON.stringify(feedback), createdAt);
+  }
+
+  getV4EvalFeedback(evalId: string): unknown | null {
+    const r = this.db
+      .prepare('SELECT feedback_json FROM v4_eval_feedback WHERE eval_id = ?')
+      .get(evalId) as { feedback_json?: string } | undefined;
+    if (!r?.feedback_json) return null;
+    try {
+      return JSON.parse(r.feedback_json);
+    } catch {
+      return null;
+    }
+  }
+
+  saveV4EvaluationSummaryV2(evalId: string, summary: EvalSummaryV2): void {
+    try {
+      this.db
+        .prepare('UPDATE v4_eval_results SET summary_v2_json = ? WHERE eval_id = ?')
+        .run(JSON.stringify(summary), evalId);
+    } catch {
+      // 4.1 旧库未迁移时忽略；summary 仍可按需实时构建
+    }
+  }
+
+  getV4EvaluationSummaryV2(evalId: string): EvalSummaryV2 | null {
+    try {
+      const r = this.db
+        .prepare('SELECT summary_v2_json FROM v4_eval_results WHERE eval_id = ?')
+        .get(evalId) as { summary_v2_json?: string | null } | undefined;
+      if (!r?.summary_v2_json) return null;
+      return JSON.parse(r.summary_v2_json) as EvalSummaryV2;
+    } catch {
+      return null;
+    }
   }
 
   checkpoint(): void {

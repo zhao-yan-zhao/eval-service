@@ -65,13 +65,34 @@ function cleanScenarioGroupName(rawName: string, scenarioPath?: string): string 
   return '未命名方案';
 }
 
-function normalizePathKey(p?: string): string {
+export function normalizePathKey(p?: string): string {
   if (!p) return '';
   return p
     .replace(/\\/g, '/')
     .replace(/\/EventExport_CSV\/?$/i, '')
     .replace(/\/+$/, '')
     .toLowerCase();
+}
+
+export interface CaseIdentityLike {
+  caseId?: string;
+  monteCarloId?: string;
+  dirPath?: string;
+  csvDir?: string;
+}
+
+/**
+ * 统一判断两个方案是否为同一物理方案（兼容已入库 mc:/path: caseId 与扫描返回的 scan_caseId）。
+ */
+export function isSameCaseIdentity(a: CaseIdentityLike, b: CaseIdentityLike): boolean {
+  if (a.caseId && b.caseId && a.caseId === b.caseId) return true;
+  const mcA = a.monteCarloId?.trim();
+  const mcB = b.monteCarloId?.trim();
+  if (mcA && mcB && mcA === mcB) return true;
+  const pathA = normalizePathKey(a.dirPath || a.csvDir);
+  const pathB = normalizePathKey(b.dirPath || b.csvDir);
+  if (pathA && pathB && pathA === pathB) return true;
+  return false;
 }
 
 export function groupRunsIntoCases(runs: StoredRunSummary[]): CaseGroupItem[] {
@@ -101,7 +122,18 @@ export function groupRunsIntoCases(runs: StoredRunSummary[]): CaseGroupItem[] {
     };
 
     if (existing) {
-      if (!existing.runs.some((x) => x.runId === runOpt.runId)) {
+      const normTid = runOpt.timelineId?.trim().toLowerCase();
+      const isDuplicate = existing.runs.some((x) => {
+        if (x.runId === runOpt.runId) return true;
+        if (normTid && x.timelineId) {
+          return x.timelineId.trim().toLowerCase() === normTid;
+        }
+        if (existing.isMonteCarlo || typeof r.mcRun === 'number') {
+          return x.mcRun === runOpt.mcRun;
+        }
+        return false;
+      });
+      if (!isDuplicate) {
         existing.runs.push(runOpt);
       }
       if (existing.runs.length > 1) {
@@ -133,7 +165,25 @@ export function groupRunsIntoCases(runs: StoredRunSummary[]): CaseGroupItem[] {
     }
   }
 
-  return [...groups.values()];
+  const result = [...groups.values()];
+  const nameCounts = new Map<string, number>();
+  for (const g of result) {
+    nameCounts.set(g.caseName, (nameCounts.get(g.caseName) ?? 0) + 1);
+  }
+  for (const g of result) {
+    if ((nameCounts.get(g.caseName) ?? 0) > 1) {
+      const parentSeg = g.dirPath
+        .replace(/\\/g, '/')
+        .split('/')
+        .filter(Boolean)
+        .filter((seg) => seg !== g.caseName)
+        .slice(-1)[0];
+      const tag = parentSeg || g.monteCarloId?.slice(-8) || g.caseId.slice(-6);
+      g.caseName = `${g.caseName} [${tag}]`;
+    }
+  }
+
+  return result;
 }
 
 export function deriveCockpitMode(

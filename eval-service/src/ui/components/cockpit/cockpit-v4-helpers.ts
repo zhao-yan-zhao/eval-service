@@ -525,7 +525,7 @@ export function generateV4ReportMarkdown(
   lines.push('## 一、 综合评估结论');
   lines.push('');
   if (record.sides.length > 0) {
-    lines.push('| 参演阵营 | 生效综合分 | 原始战术分 | 门控裁决 | 有效权重覆盖率 |');
+    lines.push('| 参演阵营 | 生效综合分 | 原始战术分 | 门控结果 | 有效权重覆盖率 |');
     lines.push('| :--- | ---: | ---: | :--- | ---: |');
     for (const side of record.sides) {
       const sEval = record.bySide[side];
@@ -537,7 +537,7 @@ export function generateV4ReportMarkdown(
     }
   } else {
     const eff = record.overall?.overallScore !== null && record.overall?.overallScore !== undefined ? record.overall.overallScore.toFixed(1) : '缺数';
-    lines.push(`- **综合得分**：**${eff}** / 100（门控裁决：\`${record.overall?.gateVerdict ?? 'PASS'}\`，有效权重覆盖率：${((record.overall?.availableWeightRatio ?? 0) * 100).toFixed(0)}%）`);
+    lines.push(`- **综合得分**：**${eff}** / 100（门控结果：\`${record.overall?.gateVerdict ?? 'PASS'}\`，有效权重覆盖率：${((record.overall?.availableWeightRatio ?? 0) * 100).toFixed(0)}%）`);
   }
   lines.push('');
 

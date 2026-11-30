@@ -70,6 +70,53 @@ export interface ActiveRealtimeSession {
   suppressedCount: number;
   cards: RealtimeJudgementCard[];
   latestMetrics: Record<string, RealtimeMetricSample>;
+  /** V5 live_push 扩展字段（replay 模式保持 undefined） */
+  mode?: 'replay' | 'live_push';
+  liveSessionId?: string;
+  taskId?: string;
+  roundId?: string;
+  serverId?: string;
+  expiresAt?: number;
+  maxFrames?: number;
+  maxFrameBytes?: number;
+  liveCreatedAt?: number;
+  totalFrames?: number;
+  framesReceived?: number;
+  framesApplied?: number;
+  framesDropped?: number;
+  lastActivityAt?: number;
+  truncated?: boolean;
+  finishedAt?: number;
+}
+
+export interface LiveSessionInfo {
+  sessionId: string;
+  runId: string;
+  taskId: string;
+  roundId: string;
+  serverId: string;
+  systemId: string;
+  createdAt: string;
+  expiresAt: string;
+  maxFrames: number;
+  maxFrameBytes: number;
+  status: 'active' | 'expired' | 'finished' | 'truncated';
+  framesReceived: number;
+  framesApplied: number;
+  framesDropped: number;
+  totalFrames: number;
+}
+
+export class LiveSessionError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.name = 'LiveSessionError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
 }
 
 export interface RealtimeMonitorOptions {
@@ -85,6 +132,11 @@ export interface RealtimeMonitorOptions {
 
 const DEFAULT_V4_REALTIME_SYSTEM_ID = 'sys_v4_metrics_guide_full';
 const COOLDOWN_SCENARIO_SECONDS = 300; // 5 分钟防骚扰冷却窗口
+const LIVE_RING_FRAMES = 200;
+const DEFAULT_LIVE_IDLE_TTL_MS = 120_000;
+const DEFAULT_LIVE_MAX_SESSIONS = 8;
+const DEFAULT_LIVE_MAX_FRAMES = 200_000;
+const DEFAULT_LIVE_MAX_FRAME_BYTES = 262_144;
 
 function checkThresholdTriggered(
   val: number,
@@ -341,6 +393,9 @@ export class RealtimeMonitor {
   private readonly v4Runner?: V4OperatorRunner;
   private readonly sessions = new Map<string, ActiveRealtimeSession>();
   private readonly listeners = new Set<RealtimeStreamListener>();
+  /** liveSessionId → runId（replay 不进入此索引） */
+  private readonly liveSessionIndex = new Map<string, string>();
+  private readonly liveSweepTimer: NodeJS.Timeout;
 
   constructor(opts?: RealtimeMonitorOptions) {
     this.sqliteStore = opts?.sqliteStore;
@@ -349,6 +404,8 @@ export class RealtimeMonitor {
     this.metricGraphStore = opts?.metricGraphStore ?? defaultMetricGraphStore;
     this.v4ExecutionService = opts?.v4ExecutionService;
     this.v4Runner = opts?.v4Runner;
+    this.liveSweepTimer = setInterval(() => this.sweepExpiredLiveSessions(), 30_000);
+    this.liveSweepTimer.unref?.();
   }
 
   rebindSqliteStore(newStore: EvalSqliteStore): void {
@@ -361,6 +418,7 @@ export class RealtimeMonitor {
       session.inFlight = false;
     }
     this.sessions.clear();
+    this.liveSessionIndex.clear();
     this.sqliteStore = newStore;
     this.emit({
       type: 'status',
@@ -423,6 +481,9 @@ export class RealtimeMonitor {
       suppressedCount: 0,
       cards: [],
       latestMetrics: {},
+      mode: 'replay',
+      totalFrames: params.lines.length,
+      framesDropped: 0,
     };
     this.sessions.set(params.runId, session);
     return session;
@@ -436,8 +497,16 @@ export class RealtimeMonitor {
       runId: s.runId,
       systemId: s.systemId,
       status: s.status,
+      mode: s.mode ?? 'replay',
+      liveSessionId: s.liveSessionId ?? null,
+      taskId: s.taskId ?? null,
+      roundId: s.roundId ?? null,
+      serverId: s.serverId ?? null,
       cursor: s.cursor,
-      totalFrames: s.lines.length,
+      totalFrames: s.totalFrames ?? s.lines.length,
+      framesDropped: s.framesDropped ?? 0,
+      expiresAt: s.expiresAt ? new Date(s.expiresAt).toISOString() : null,
+      truncated: s.truncated === true,
       speedMultiplier: s.speedMultiplier,
       scenarioClock: model.endGameClock,
       totalGameSeconds: model.totalGameSeconds,
@@ -620,8 +689,17 @@ export class RealtimeMonitor {
     } else {
       s.lines.push(lineText);
       s.cursor = s.lines.length;
-      if (s.status === 'idle' || s.status === 'completed') {
-        s.status = 'playing';
+      if (s.mode === 'live_push') {
+        s.totalFrames = (s.totalFrames ?? 0) + 1;
+        if (s.lines.length > LIVE_RING_FRAMES) {
+          const overflow = s.lines.length - LIVE_RING_FRAMES;
+          s.lines.splice(0, overflow);
+          s.framesDropped = (s.framesDropped ?? 0) + overflow;
+          s.cursor = s.lines.length;
+        }
+      }
+      if (!s.timer && (s.status === 'idle' || s.status === 'completed')) {
+        s.status = 'paused';
       }
     }
 
@@ -643,6 +721,9 @@ export class RealtimeMonitor {
     });
     for (const c of newCards) {
       this.emit({ type: 'card', runId, data: c });
+    }
+    if (s.mode === 'live_push' && newCards.length > 0) {
+      void this.pushLiveAlarms(s, newCards);
     }
 
     if (lineOverride === undefined && s.cursor >= s.lines.length) {
@@ -810,7 +891,249 @@ export class RealtimeMonitor {
     if (s?.timer) {
       clearInterval(s.timer);
     }
+    if (s?.liveSessionId) this.liveSessionIndex.delete(s.liveSessionId);
     this.sessions.delete(runId);
+  }
+
+  // ─────────────── V5 live_push 会话（/api/realtime/live-sessions） ───────────────
+
+  private liveTtlMs(): number {
+    const raw = Number(process.env.F1_LIVE_IDLE_TTL_MS ?? DEFAULT_LIVE_IDLE_TTL_MS);
+    return Number.isFinite(raw) && raw >= 10_000 ? raw : DEFAULT_LIVE_IDLE_TTL_MS;
+  }
+
+  private liveMaxSessions(): number {
+    const raw = Number(process.env.F1_LIVE_MAX_SESSIONS ?? DEFAULT_LIVE_MAX_SESSIONS);
+    return Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : DEFAULT_LIVE_MAX_SESSIONS;
+  }
+
+  private liveMaxFrames(): number {
+    const raw = Number(process.env.F1_LIVE_MAX_FRAMES ?? DEFAULT_LIVE_MAX_FRAMES);
+    return Number.isFinite(raw) && raw >= 1 ? Math.trunc(raw) : DEFAULT_LIVE_MAX_FRAMES;
+  }
+
+  createLiveSession(params: {
+    taskId: string;
+    roundId: string;
+    runId?: string;
+    systemId?: string;
+    serverId: string;
+    maxFrameBytes?: number;
+  }): LiveSessionInfo {
+    const runId =
+      params.runId?.trim() || `live:${params.taskId}:${params.roundId}:${params.serverId}`;
+    const existing = this.sessions.get(runId);
+    if (existing?.mode === 'live_push' && existing.status !== 'completed') {
+      existing.expiresAt = Date.now() + this.liveTtlMs();
+      existing.lastActivityAt = Date.now();
+      return this.liveSessionInfo(existing);
+    }
+    if (this.liveSessionIndex.size >= this.liveMaxSessions()) {
+      let active = 0;
+      for (const candidateRunId of this.liveSessionIndex.values()) {
+        const candidate = this.sessions.get(candidateRunId);
+        if (
+          candidate &&
+          candidate.status !== 'completed' &&
+          (!candidate.expiresAt || candidate.expiresAt >= Date.now())
+        ) {
+          active += 1;
+        }
+      }
+      if (active >= this.liveMaxSessions()) {
+        throw new LiveSessionError(429, 'too_many_sessions', 'live 会话数已达上限');
+      }
+    }
+    const session = this.createSessionFromLines({
+      runId,
+      scenarioPath: '<live_push>',
+      lines: [],
+      systemId: params.systemId,
+      speedMultiplier: 1,
+    });
+    const sessionId = `live_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+    session.mode = 'live_push';
+    session.liveSessionId = sessionId;
+    session.taskId = params.taskId;
+    session.roundId = params.roundId;
+    session.serverId = params.serverId;
+    session.expiresAt = Date.now() + this.liveTtlMs();
+    session.lastActivityAt = Date.now();
+    session.liveCreatedAt = Date.now();
+    session.maxFrames = this.liveMaxFrames();
+    session.maxFrameBytes = params.maxFrameBytes ?? DEFAULT_LIVE_MAX_FRAME_BYTES;
+    session.totalFrames = 0;
+    session.framesReceived = 0;
+    session.framesApplied = 0;
+    session.framesDropped = 0;
+    session.truncated = false;
+    session.status = 'paused';
+    this.liveSessionIndex.set(sessionId, runId);
+    return this.liveSessionInfo(session);
+  }
+
+  getLiveSession(sessionId: string): LiveSessionInfo {
+    const s = this.liveSessionBySessionId(sessionId);
+    if (s.expiresAt && s.expiresAt < Date.now() && s.status !== 'completed') {
+      throw new LiveSessionError(410, 'session_expired', 'live 会话已过期');
+    }
+    return this.liveSessionInfo(s);
+  }
+
+  heartbeatLiveSession(sessionId: string): LiveSessionInfo {
+    const s = this.liveSessionBySessionId(sessionId);
+    if (s.status === 'completed') {
+      throw new LiveSessionError(410, 'session_expired', 'live 会话已结束');
+    }
+    s.expiresAt = Date.now() + this.liveTtlMs();
+    s.lastActivityAt = Date.now();
+    return this.liveSessionInfo(s);
+  }
+
+  async pushLiveFrame(
+    sessionId: string,
+    frameLine: string,
+  ): Promise<{ applied: boolean; truncated: boolean; snapshot: unknown }> {
+    const s = this.liveSessionBySessionId(sessionId);
+    if (s.status === 'completed') {
+      throw new LiveSessionError(410, 'session_expired', 'live 会话已结束');
+    }
+    if (s.expiresAt && s.expiresAt < Date.now()) {
+      this.liveSessionIndex.delete(sessionId);
+      throw new LiveSessionError(410, 'session_expired', 'live 会话已过期');
+    }
+    s.framesReceived = (s.framesReceived ?? 0) + 1;
+    s.lastActivityAt = Date.now();
+    s.expiresAt = Date.now() + this.liveTtlMs();
+    if (s.truncated || (s.framesApplied ?? 0) >= (s.maxFrames ?? DEFAULT_LIVE_MAX_FRAMES)) {
+      s.truncated = true;
+      s.framesDropped = (s.framesDropped ?? 0) + 1;
+      return { applied: false, truncated: true, snapshot: this.getSessionSnapshot(s.runId) };
+    }
+    try {
+      await this.stepFrame(s.runId, frameLine);
+      s.framesApplied = (s.framesApplied ?? 0) + 1;
+    } catch (err) {
+      s.framesDropped = (s.framesDropped ?? 0) + 1;
+      throw err;
+    }
+    return {
+      applied: true,
+      truncated: Boolean(s.truncated),
+      snapshot: this.getSessionSnapshot(s.runId),
+    };
+  }
+
+  finishLiveSession(sessionId: string): LiveSessionInfo {
+    const s = this.liveSessionBySessionId(sessionId);
+    if (s.timer) {
+      clearInterval(s.timer);
+      s.timer = undefined;
+    }
+    s.status = 'completed';
+    s.finishedAt = Date.now();
+    this.emit({ type: 'status', runId: s.runId, data: this.getSessionSnapshot(s.runId) });
+    return this.liveSessionInfo(s);
+  }
+
+  private liveSessionBySessionId(sessionId: string): ActiveRealtimeSession {
+    const runId = this.liveSessionIndex.get(sessionId);
+    const s = runId ? this.sessions.get(runId) : undefined;
+    if (!s || s.liveSessionId !== sessionId) {
+      throw new LiveSessionError(404, 'session_not_found', `live 会话不存在：${sessionId}`);
+    }
+    return s;
+  }
+
+  private liveSessionInfo(s: ActiveRealtimeSession): LiveSessionInfo {
+    const status: LiveSessionInfo['status'] =
+      s.truncated
+        ? 'truncated'
+        : s.status === 'completed'
+          ? 'finished'
+          : s.expiresAt && s.expiresAt < Date.now()
+            ? 'expired'
+            : 'active';
+    return {
+      sessionId: s.liveSessionId!,
+      runId: s.runId,
+      taskId: s.taskId ?? '',
+      roundId: s.roundId ?? '',
+      serverId: s.serverId ?? '',
+      systemId: s.systemId,
+      createdAt: new Date(s.liveCreatedAt ?? Date.now()).toISOString(),
+      expiresAt: new Date(s.expiresAt ?? Date.now()).toISOString(),
+      maxFrames: s.maxFrames ?? DEFAULT_LIVE_MAX_FRAMES,
+      maxFrameBytes: s.maxFrameBytes ?? DEFAULT_LIVE_MAX_FRAME_BYTES,
+      status,
+      framesReceived: s.framesReceived ?? 0,
+      framesApplied: s.framesApplied ?? 0,
+      framesDropped: s.framesDropped ?? 0,
+      totalFrames: s.totalFrames ?? s.lines.length,
+    };
+  }
+
+  private sweepExpiredLiveSessions(): void {
+    const now = Date.now();
+    for (const [sessionId, runId] of [...this.liveSessionIndex.entries()]) {
+      const s = this.sessions.get(runId);
+      if (!s) {
+        this.liveSessionIndex.delete(sessionId);
+        continue;
+      }
+      if (s.expiresAt && s.expiresAt < now) {
+        if (s.timer) {
+          clearInterval(s.timer);
+          s.timer = undefined;
+        }
+        s.status = 'paused';
+      }
+    }
+  }
+
+  private async pushLiveAlarms(
+    s: ActiveRealtimeSession,
+    cards: RealtimeJudgementCard[],
+  ): Promise<void> {
+    if (process.env.F1_ALARM_PUSH_ENABLED !== '1') return;
+    const proxyUrl = (process.env.F1_PROXY_URL ?? 'http://127.0.0.1:7177').replace(/\/+$/, '');
+    for (const card of cards) {
+      if (card.severity !== 'major') continue;
+      const body = {
+        type: 'eval_alarm',
+        contractVersion: 'v5.0',
+        cardId: card.cardId,
+        runId: s.runId,
+        taskId: s.taskId ?? '',
+        roundId: s.roundId ?? '',
+        severity: card.severity,
+        title: card.title,
+        reason: card.situationSummary || card.riskAssessment || card.suggestion,
+        suggestedAction: 'pause_simulation',
+        deepLink: `${(process.env.EVAL_SERVICE_PUBLIC_URL ?? '').replace(/\/+$/, '') || ''}/?tab=realtime&runId=${encodeURIComponent(s.runId)}`,
+        createdAt: card.createdAt,
+      };
+      let delivered = false;
+      for (let attempt = 1; attempt <= 3 && !delivered; attempt += 1) {
+        try {
+          const res = await fetch(`${proxyUrl}/api/eval-alarms`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(3000),
+          });
+          delivered = res.ok;
+        } catch {
+          delivered = false;
+        }
+        if (!delivered && attempt < 3) {
+          await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 1000 : 5000));
+        }
+      }
+      if (!delivered) {
+        console.warn('[realtime] eval_alarm push failed:', card.cardId);
+      }
+    }
   }
 
   resolveCard(

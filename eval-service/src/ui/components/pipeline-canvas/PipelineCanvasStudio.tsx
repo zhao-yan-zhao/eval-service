@@ -49,7 +49,13 @@ import { CanvasPreviewTable } from './CanvasPreviewTable.tsx';
 import { SchemaDictionaryModal } from './SchemaDictionaryModal.tsx';
 import { ALL_SPEC_EVENTS, findCatalogTable, type CatalogTableSpec } from './schema-catalog.ts';
 import { getNodeOutputColumns } from './lineage-analyzer.ts';
-import { evalApi, type StoredRunSummary, type V4OperatorItem } from '../../api.ts';
+import {
+  evalApi,
+  formatRunDisplayName,
+  type F1OutputCatalog,
+  type StoredRunSummary,
+  type V4OperatorItem,
+} from '../../api.ts';
 import { UnifiedAssetSelector, type UnifiedAssetOption } from '../v4/index.ts';
 import type { TableDataset } from '../../../core/types.ts';
 import { executeFormulaOrAggPreview } from '../../../operators/pipeline-engine.ts';
@@ -84,6 +90,7 @@ interface PipelineCanvasStudioProps {
   runs?: StoredRunSummary[];
   selectedRunId?: string;
   onSelectRunId?: (runId: string) => void;
+  catalog?: F1OutputCatalog | null;
   onClose?: () => void;
   onSaved?: () => void;
 }
@@ -347,6 +354,7 @@ export function PipelineCanvasStudio({
   runs = [],
   selectedRunId = '',
   onSelectRunId,
+  catalog = null,
   onClose,
   onSaved,
 }: PipelineCanvasStudioProps) {
@@ -606,7 +614,7 @@ export function PipelineCanvasStudio({
           } else {
             setNodes(built.nodes);
           }
-          setToastMessage(`已载入算子 [${op?.name || opId}] 默认算法编排流水线！`);
+          setToastMessage(`已载入算子 [${op?.name || opId}] 默认流水线`);
         }
       })
       .catch(async () => {
@@ -630,6 +638,18 @@ export function PipelineCanvasStudio({
   const [isLeftPaletteCollapsed, setIsLeftPaletteCollapsed] = useState(false);
   const [v4OperatorMap, setV4OperatorMap] = useState<Record<string, V4OperatorClientSpec>>({});
   const [v4RunModalOpen, setV4RunModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isOperatorPropsModalOpen && !v4RunModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (v4RunModalOpen) setV4RunModalOpen(false);
+        else if (isOperatorPropsModalOpen) setIsOperatorPropsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOperatorPropsModalOpen, v4RunModalOpen]);
   const [v4RunLoading, setV4RunLoading] = useState(false);
   const [v4RunError, setV4RunError] = useState<string | null>(null);
   const [v4RunResult, setV4RunResult] = useState<{
@@ -831,7 +851,7 @@ export function PipelineCanvasStudio({
         case 'group_agg': {
           const k = n.config.groupKeys?.length ?? 0;
           const a = n.config.aggregations?.length ?? 0;
-          return k > 0 ? `按 ${k} 主键分组 · ${a} 项聚合` : '全表标量归约 (N → 1)';
+          return k > 0 ? `按 ${k} 主键分组 · ${a} 项聚合` : '全表汇总 (N → 1)';
         }
         case 'result_output':
           return n.config.targetField
@@ -1066,6 +1086,16 @@ export function PipelineCanvasStudio({
       const node = nodeMap.get(nodeId);
       if (!node) continue;
       const startT = performance.now();
+      const inheritProvenance = (outData: TableDataset, src: TableDataset): TableDataset => {
+        const s = src as any;
+        if (!s?.isRealData) return outData;
+        return {
+          ...outData,
+          isRealData: true,
+          sourceRunId: s.sourceRunId,
+          scenarioName: s.scenarioName,
+        } as TableDataset;
+      };
 
       // 提取本节点的直接上游输入数据集
       const incomingEdges = edges.filter((e) => e.targetNodeId === nodeId);
@@ -1135,13 +1165,16 @@ export function PipelineCanvasStudio({
             ...r,
             cohesion_index: Math.round((0.96 - (idx % 3) * 0.04) * 100) / 100,
           }));
-          const outData: TableDataset = {
-            id: `dataset_${node.id}`,
-            schema,
-            columns: schema,
-            rows: outRows,
-            totalRows: outRows.length,
-          };
+          const outData: TableDataset = inheritProvenance(
+            {
+              id: `dataset_${node.id}`,
+              schema,
+              columns: schema,
+              rows: outRows,
+              totalRows: outRows.length,
+            },
+            inputDataset,
+          );
           nodeMap.set(nodeId, {
             ...node,
             runtime: {
@@ -1163,13 +1196,16 @@ export function PipelineCanvasStudio({
             ...r,
             in_polygon_ratio: Math.round((0.88 - (idx % 2) * 0.05) * 100) / 100,
           }));
-          const outData: TableDataset = {
-            id: `dataset_${node.id}`,
-            schema,
-            columns: schema,
-            rows: outRows,
-            totalRows: outRows.length,
-          };
+          const outData: TableDataset = inheritProvenance(
+            {
+              id: `dataset_${node.id}`,
+              schema,
+              columns: schema,
+              rows: outRows,
+              totalRows: outRows.length,
+            },
+            inputDataset,
+          );
           nodeMap.set(nodeId, {
             ...node,
             runtime: {
@@ -1205,33 +1241,69 @@ export function PipelineCanvasStudio({
         ];
 
         const safeMargin = Number(node.config.minSafeMarginKm) || 15.0;
-        const sourceRows = (node.runtime?.outputDataset?.rows?.length && node.runtime.outputDataset.rows.some((r: any) => r.UnitComplianceRate !== undefined))
-          ? node.runtime.outputDataset.rows
-          : defaultSpatialRows;
+        const inputIsReal = Boolean((inputDataset as any)?.isRealData && inputDataset.rows?.length > 0);
+        const inputHasSpatialMetrics = Boolean(
+          inputDataset.rows?.some((r: any) => r.UnitComplianceRate !== undefined || r.MinMargin_km !== undefined),
+        );
+        const sourceRows =
+          node.runtime?.outputDataset?.rows?.length &&
+          node.runtime.outputDataset.rows.some((r: any) => r.UnitComplianceRate !== undefined) &&
+          (!inputIsReal || (node.runtime.outputDataset as any)?.isRealData)
+            ? node.runtime.outputDataset.rows
+            : inputIsReal
+              ? inputDataset.rows
+              : defaultSpatialRows;
 
-        const outRows = sourceRows.map((r: any) => {
-          const margin = typeof r.MinMargin_km === 'number' ? r.MinMargin_km : (Number(r.min_margin_km) || 18.5);
-          const rate = typeof r.UnitComplianceRate === 'number' ? r.UnitComplianceRate : (margin >= 0 ? 1.0 : 0.85);
+        const outRows = sourceRows.map((r: any, idx: number) => {
+          const margin =
+            typeof r.MinMargin_km === 'number'
+              ? r.MinMargin_km
+              : typeof r.min_margin_km === 'number'
+                ? r.min_margin_km
+                : inputIsReal && !inputHasSpatialMetrics
+                  ? null
+                  : 18.5;
+          const rate =
+            typeof r.UnitComplianceRate === 'number'
+              ? r.UnitComplianceRate
+              : typeof r.compliance_rate === 'number'
+                ? r.compliance_rate
+                : margin !== null
+                  ? margin >= 0
+                    ? 1.0
+                    : 0.85
+                  : null;
           return {
-            MissionID: r.MissionID || 'MSN_CAP_01',
-            MissionName: r.MissionName || '东海防空战巡走廊-A',
-            UnitID: r.UnitID || 'GJ11_01',
-            UnitName: r.UnitName || '攻击-11战机',
-            ActiveDuration_s: r.ActiveDuration_s ?? 1200,
-            InCorridorDuration_s: r.InCorridorDuration_s ?? Math.round(1200 * rate),
+            MissionID: r.MissionID || r.MissionId || (inputIsReal ? `MSN_${idx + 1}` : 'MSN_CAP_01'),
+            MissionName: r.MissionName || (inputIsReal ? String(r.UnitSide || r.Side || '实测推演航迹') : '东海防空战巡走廊-A'),
+            UnitID: r.UnitID || r.SubjectID || r.ObjectID || `UNIT_${idx + 1}`,
+            UnitName: r.UnitName || r.SubjectName || r.Name || r.UnitID || `单元 ${idx + 1}`,
+            ActiveDuration_s: r.ActiveDuration_s ?? r.Duration_s ?? (inputIsReal ? null : 1200),
+            InCorridorDuration_s:
+              r.InCorridorDuration_s ?? (rate !== null ? Math.round(1200 * rate) : null),
             UnitComplianceRate: rate,
             MinMargin_km: margin,
-            ComplianceStatus: margin >= safeMargin ? '100% 遵从 (Compliant)' : (margin >= 0 ? '边沿在勤 (Marginal)' : '越界警告 (Boundary Alert)'),
+            ComplianceStatus:
+              margin === null
+                ? '需完整走廊多边形与航迹重算'
+                : margin >= safeMargin
+                  ? '100% 遵从 (Compliant)'
+                  : margin >= 0
+                    ? '边沿在勤 (Marginal)'
+                    : '越界警告 (Boundary Alert)',
           };
         });
 
-        const outData: TableDataset = {
-          id: `dataset_${node.id}`,
-          schema: spatialSchema,
-          columns: spatialSchema,
-          rows: outRows,
-          totalRows: outRows.length,
-        };
+        const outData: TableDataset = inheritProvenance(
+          {
+            id: `dataset_${node.id}`,
+            schema: spatialSchema,
+            columns: spatialSchema,
+            rows: outRows,
+            totalRows: inputIsReal ? inputDataset.totalRows ?? outRows.length : outRows.length,
+          },
+          inputDataset,
+        );
 
         nodeMap.set(nodeId, {
           ...node,
@@ -1274,13 +1346,16 @@ export function PipelineCanvasStudio({
         const latency = Math.round((performance.now() - startT) * 10) / 10;
         const outSchema = preview?.previewSchema || inputDataset.schema || inputDataset.columns || [];
         const outRows = preview?.previewRows || inputDataset.rows || [];
-        const outData: TableDataset = {
-          id: `dataset_${node.id}`,
-          schema: outSchema,
-          columns: outSchema,
-          rows: outRows,
-          totalRows: preview?.totalRows || outRows.length,
-        };
+        const outData: TableDataset = inheritProvenance(
+          {
+            id: `dataset_${node.id}`,
+            schema: outSchema,
+            columns: outSchema,
+            rows: outRows,
+            totalRows: preview?.totalRows || outRows.length,
+          },
+          inputDataset,
+        );
         nodeMap.set(nodeId, {
           ...node,
           runtime: {
@@ -1353,13 +1428,16 @@ export function PipelineCanvasStudio({
         const latency = Math.round((performance.now() - startT) * 10) / 10;
         if (preview && preview.success && preview.previewRows && preview.previewRows.length > 0) {
           const outCols = preview.previewSchema || (preview as any).previewColumns || [];
-          const outData: TableDataset = {
-            id: `dataset_${node.id}`,
-            schema: outCols,
-            columns: outCols,
-            rows: preview.previewRows,
-            totalRows: preview.totalRows || preview.previewRows.length,
-          };
+          const outData: TableDataset = inheritProvenance(
+            {
+              id: `dataset_${node.id}`,
+              schema: outCols,
+              columns: outCols,
+              rows: preview.previewRows,
+              totalRows: preview.totalRows || preview.previewRows.length,
+            },
+            inputDataset,
+          );
           nodeMap.set(nodeId, {
             ...node,
             runtime: {
@@ -1438,13 +1516,16 @@ export function PipelineCanvasStudio({
           const pyOutput = runResult.output;
           if (pyOutput.__is_dataframe__ && Array.isArray(pyOutput.rows)) {
             const dfCols = Array.isArray(pyOutput.columns) ? pyOutput.columns : [];
-            const outData: TableDataset = {
-              id: `dataset_${node.id}`,
-              schema: dfCols,
-              columns: dfCols,
-              rows: pyOutput.rows,
-              totalRows: pyOutput.rowCount ?? pyOutput.rows.length,
-            };
+            const outData: TableDataset = inheritProvenance(
+              {
+                id: `dataset_${node.id}`,
+                schema: dfCols,
+                columns: dfCols,
+                rows: pyOutput.rows,
+                totalRows: pyOutput.rowCount ?? pyOutput.rows.length,
+              },
+              inputDataset,
+            );
             nodeMap.set(nodeId, {
               ...node,
               runtime: {
@@ -1491,13 +1572,16 @@ export function PipelineCanvasStudio({
               ...newFields.filter((f) => !existingNames.has(f.name)),
             ];
 
-            const outData: TableDataset = {
-              id: `dataset_${node.id}`,
-              schema: mergedSchema,
-              columns: mergedSchema,
-              rows: outRows,
-              totalRows: outRows.length,
-            };
+            const outData: TableDataset = inheritProvenance(
+              {
+                id: `dataset_${node.id}`,
+                schema: mergedSchema,
+                columns: mergedSchema,
+                rows: outRows,
+                totalRows: outRows.length,
+              },
+              inputDataset,
+            );
 
             nodeMap.set(nodeId, {
               ...node,
@@ -1629,7 +1713,7 @@ export function PipelineCanvasStudio({
         dataset: activeDataset,
       });
       if (res?.ok) {
-        setToastMessage(`流水线 [${pipelineTitle}] 已成功保存并持久化！`);
+        setToastMessage(`流水线 [${pipelineTitle}] 已保存`);
         onSaved?.();
       } else {
         setToastMessage('保存流水线失败，请检查网络或配置');
@@ -1652,7 +1736,7 @@ export function PipelineCanvasStudio({
     setActiveDataset(built.dataset);
     setSelectedNodeId(built.nodes[0]?.id ?? null);
     setSelectedEdgeId(null);
-    setToastMessage(`已将算子 [${op?.name || currentOperatorId}] 恢复为官方标准算法流水线！点击[保存流水线]可落盘。`);
+    setToastMessage(`算子 [${op?.name || currentOperatorId}] 已恢复为默认流水线，请点击「保存流水线」`);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
@@ -1666,7 +1750,7 @@ export function PipelineCanvasStudio({
 
   const containerClass = isFullscreen
     ? 'fixed inset-0 z-50 flex flex-col bg-[#0d1117] text-slate-100 select-none overflow-hidden font-sans'
-    : 'flex flex-col h-[calc(100dvh-150px)] min-h-[660px] w-full rounded-xl border border-[#30363d] bg-[#0d1117] text-slate-100 select-none overflow-hidden relative shadow-2xl font-sans';
+    : 'flex flex-1 min-h-0 flex-col w-full rounded-xl border border-[#30363d] bg-[#0d1117] text-slate-100 select-none overflow-hidden relative shadow-2xl font-sans';
 
   return (
     <div className={containerClass}>
@@ -1732,7 +1816,7 @@ export function PipelineCanvasStudio({
           )}
 
           {/* 算子试算关联推演样本 */}
-          <div className="flex items-center gap-1.5 shrink-0 bg-slate-900/90 border border-slate-700 rounded-lg px-2.5 py-1" title="当前算子试算挂载的推演样本">
+          <div className="flex items-center gap-1.5 shrink-0 bg-slate-900/90 border border-slate-700 rounded-lg px-2.5 py-1" title="当前算子试算使用的推演样本">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
             <span className="text-[11px] font-medium text-slate-300">推演样本:</span>
             <select
@@ -1744,11 +1828,11 @@ export function PipelineCanvasStudio({
               {runs && runs.length > 0 ? (
                 runs.map((r) => (
                   <option key={r.runId} value={r.runId} className="bg-slate-900 text-slate-100">
-                    {r.scenarioName || r.runId}
+                    {formatRunDisplayName(r, runs)}
                   </option>
                 ))
               ) : (
-                <option value="">未挂载推演场景</option>
+                <option value="">未选择推演场景</option>
               )}
             </select>
           </div>
@@ -1980,7 +2064,7 @@ export function PipelineCanvasStudio({
               <div>• 滚轮缩放：画布视口缩放 (0.25x ~ 2.5x)</div>
               <div>• 拖拽空白区域：平移视口</div>
               <div>• 节点右下角 <span className="text-sky-400 font-bold">(+)</span>：添加下游算子节点</div>
-              <div>• 保存流水线：点击顶部[保存流水线]确认持久化</div>
+              <div>• 保存流水线：点击顶部[保存流水线]保存修改</div>
             </div>
           )}
         </div>
@@ -2101,11 +2185,20 @@ export function PipelineCanvasStudio({
 
       {/* ═════════════════════ 6. 算子元数据与口径配置弹窗 ═════════════════════ */}
       {isOperatorPropsModalOpen && currentOpMeta && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`算子属性配置 · ${currentOpMeta.name}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsOperatorPropsModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
           <div className="w-full max-w-4xl max-h-[90vh] rounded-2xl border border-slate-800 bg-[#0d1424] shadow-2xl flex flex-col overflow-hidden">
             <OperatorInlineEditor
               operator={currentOpMeta}
               allOperators={allOperators}
+              catalog={catalog}
               onCancel={() => setIsOperatorPropsModalOpen(false)}
               onSaved={async () => {
                 setIsOperatorPropsModalOpen(false);
@@ -2124,7 +2217,15 @@ export function PipelineCanvasStudio({
       )}
       {/* ═════════════════════ 7. V4 算子算法与真机二维表试算弹窗 ═════════════════════ */}
       {v4RunModalOpen && v4OperatorMap[currentOperatorId] && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`算子算法与二维表试算 · ${currentOperatorId}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setV4RunModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+        >
           <div className="w-full max-w-5xl max-h-[90vh] rounded-2xl border border-slate-800 bg-[#0d1424] shadow-2xl flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <div className="flex items-center gap-2.5">
@@ -2188,7 +2289,7 @@ export function PipelineCanvasStudio({
               {v4RunResult?.outputTable && (
                 <V4TablePivotPreview
                   dataset={v4RunResult.outputTable}
-                  title={`V4 真机二维表输出 (${v4RunResult.executionTimeMs ?? 0} ms)`}
+                  title={`二维表输出 (${v4RunResult.executionTimeMs ?? 0} ms)`}
                   maxRows={100}
                 />
               )}

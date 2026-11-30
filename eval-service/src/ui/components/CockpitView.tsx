@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   FileText,
+  FolderSearch,
   GitCompare,
   Layers,
   Play,
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EvaluationDagOutput, EvaluationSystemDag } from '../../core/types.ts';
 import {
   evalApi,
+  formatRunDisplayName,
   type StoredRunSummary,
   type StoredV4EvalRecord,
   type StoredV4EvalSummary,
@@ -49,11 +51,41 @@ interface CockpitViewProps {
   onSelectRun: (runId: string) => void;
   onOpenV4SystemCanvas?: () => void;
   onNavigateToTab?: (tab: 'operators' | 'indicators' | 'systems', targetId?: string) => void;
+  embedded?: boolean;
+  externalSystemId?: string;
+  externalFocusSide?: string;
+  externalEvalTrigger?: number;
+  externalEvalId?: string;
+  onEvaluated?: (record: StoredV4EvalRecord) => void;
+  onSwitchSystemId?: (systemId: string) => void;
+  onRequestScanDir?: () => void;
+  onEvaluatingChange?: (evaluating: boolean) => void;
 }
 
 type ReviewTabKey = 'hierarchy' | 'metrics' | 'gates' | 'evidence' | 'report';
 
-function verdictBadgeClass(verdict?: string): string {
+function formatVerdictLabel(verdict?: string): string {
+  if (verdict === 'DISQUALIFIED') return '红线否决';
+  if (verdict === 'WARNING') return '预警';
+  if (verdict === 'PASS') return '通过';
+  return verdict || '待评估';
+}
+
+function formatMissingReasonCn(reason?: string): string {
+  if (!reason) return '推演日志缺少必要底表或字段';
+  return reason
+    .replace(/Upstream node\(s\) unavailable:\s*/gi, '上游节点缺数：')
+    .replace(/\bunavailable\b/gi, '缺数');
+}
+
+function isAllUnavailable(evalOut: EvaluationDagOutput | null | undefined): boolean {
+  return Boolean(evalOut && evalOut.overallScore === null && evalOut.availableWeightRatio === 0);
+}
+
+function verdictBadgeClass(verdict?: string, unavailable?: boolean): string {
+  if (unavailable) {
+    return 'border-amber-500/50 bg-amber-500/15 text-amber-300';
+  }
   if (verdict === 'DISQUALIFIED') {
     return 'border-rose-500/60 bg-rose-500/20 text-rose-200';
   }
@@ -70,12 +102,23 @@ export function CockpitView({
   onSelectRun,
   onOpenV4SystemCanvas,
   onNavigateToTab,
+  embedded = false,
+  externalSystemId,
+  externalFocusSide,
+  externalEvalTrigger,
+  externalEvalId,
+  onEvaluated,
+  onSwitchSystemId,
+  onRequestScanDir,
+  onEvaluatingChange,
 }: CockpitViewProps) {
   const [v4Systems, setV4Systems] = useState<EvaluationSystemDag[]>([]);
-  const [selectedSystemId, setSelectedSystemId] = useState<string>('sys_v4_metrics_guide_full');
+  const [selectedSystemId, setSelectedSystemId] = useState<string>(
+    () => externalSystemId || 'sys_v4_metrics_guide_full',
+  );
   const [historyList, setHistoryList] = useState<StoredV4EvalSummary[]>([]);
   const [activeRecord, setActiveRecord] = useState<StoredV4EvalRecord | null>(null);
-  const [focusSide, setFocusSide] = useState<string>('ALL');
+  const [focusSide, setFocusSide] = useState<string>(() => externalFocusSide || 'ALL');
 
   const [evaluating, setEvaluating] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -89,7 +132,16 @@ export function CockpitView({
   const [selectedEvidence, setSelectedEvidence] = useState<V4EvidenceRow | null>(null);
 
   const evidenceDialogRef = useRef<HTMLDialogElement | null>(null);
+  const reviewBodyRef = useRef<HTMLDivElement | null>(null);
   const evalSeqRef = useRef<number>(0);
+  const prevExternalSystemIdRef = useRef<string | undefined>(externalSystemId);
+  const prevExternalEvalTriggerRef = useRef<number>(externalEvalTrigger ?? 0);
+
+  useEffect(() => {
+    if (reviewBodyRef.current) {
+      reviewBodyRef.current.scrollTop = 0;
+    }
+  }, [reviewTab]);
 
   // 加载全部 V4 评估体系
   const loadV4Systems = useCallback(async () => {
@@ -166,7 +218,12 @@ export function CockpitView({
           createdAt: res.createdAt || new Date().toISOString(),
         };
         setActiveRecord(record);
-        setFocusSide('ALL');
+        onEvaluated?.(record);
+        if (externalFocusSide !== undefined) {
+          setFocusSide(externalFocusSide || 'ALL');
+        } else {
+          setFocusSide('ALL');
+        }
         // 刷新该样本的持久化历史列表
         const histRes = await evalApi.listV4Evaluations(runId, 20).catch(() => null);
         if (evalSeqRef.current === seq && histRes?.evaluations) {
@@ -182,8 +239,20 @@ export function CockpitView({
         }
       }
     },
-    [activeSourceId],
+    [activeSourceId, externalFocusSide],
   );
+
+  // 向上同步 evaluating 状态
+  useEffect(() => {
+    onEvaluatingChange?.(evaluating);
+  }, [evaluating, onEvaluatingChange]);
+
+  // 同步外部视角切换
+  useEffect(() => {
+    if (externalFocusSide !== undefined) {
+      setFocusSide(externalFocusSide || 'ALL');
+    }
+  }, [externalFocusSide]);
 
   // 初始化或切换推演样本时：优先恢复该样本最新已落库 V4 评估；若暂无记录则自动跑一次
   useEffect(() => {
@@ -194,6 +263,7 @@ export function CockpitView({
       const systems = v4Systems.length > 0 ? v4Systems : await loadV4Systems();
       if (cancelled || !selectedRunId) return;
 
+      const targetSysId = externalSystemId || selectedSystemId;
       setLoadingHistory(true);
       setErrorMsg(null);
       try {
@@ -202,12 +272,19 @@ export function CockpitView({
         const list = histRes.evaluations ?? [];
         setHistoryList(list);
 
-        if (list.length > 0) {
-          const detailRes = await evalApi.getV4Evaluation(list[0].evalId);
+        const preferredHist = externalEvalId
+          ? list.find((h) => h.evalId === externalEvalId) ??
+            (externalSystemId ? list.find((h) => h.systemId === externalSystemId) : list[0])
+          : externalSystemId
+            ? list.find((h) => h.systemId === externalSystemId)
+            : list[0];
+
+        if (preferredHist) {
+          const detailRes = await evalApi.getV4Evaluation(preferredHist.evalId);
           if (!cancelled && detailRes.evaluation) {
             setActiveRecord(detailRes.evaluation);
             setSelectedSystemId(detailRes.evaluation.systemId);
-            setFocusSide('ALL');
+            setFocusSide(externalFocusSide || 'ALL');
             return;
           }
         }
@@ -219,7 +296,7 @@ export function CockpitView({
           return;
         }
         const defaultSys =
-          systems.find((s) => s.systemId === selectedSystemId) ??
+          systems.find((s) => s.systemId === targetSysId) ??
           systems.find((s) => s.systemId === 'sys_v4_metrics_guide_full') ??
           systems[0];
         if (!cancelled && defaultSys) {
@@ -239,13 +316,75 @@ export function CockpitView({
     };
   }, [selectedRunId]);
 
+  // 同步外部评估体系切换
+  useEffect(() => {
+    if (!externalSystemId || externalSystemId === prevExternalSystemIdRef.current) return;
+    prevExternalSystemIdRef.current = externalSystemId;
+    setSelectedSystemId(externalSystemId);
+    const matchHist = historyList.find((h) => h.systemId === externalSystemId);
+    if (matchHist) {
+      void (async () => {
+        try {
+          const res = await evalApi.getV4Evaluation(matchHist.evalId);
+          if (res.evaluation) {
+            setActiveRecord(res.evaluation);
+            setFocusSide(externalFocusSide || 'ALL');
+          }
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
+      })();
+      return;
+    }
+    if (!loadingHistory && selectedRunId) {
+      const currentRun = runs.find((r) => r.runId === selectedRunId);
+      if (currentRun && currentRun.unitCount > 200) {
+        setActiveRecord(null);
+        return;
+      }
+      const sysObj = v4Systems.find((s) => s.systemId === externalSystemId);
+      void runCompareSides(externalSystemId, selectedRunId, sysObj);
+    }
+  }, [externalSystemId, externalFocusSide, historyList, loadingHistory, runCompareSides, runs, selectedRunId, v4Systems]);
+
+  // 响应外部「执行评估」按钮触发
+  useEffect(() => {
+    if (!externalEvalTrigger || externalEvalTrigger === prevExternalEvalTriggerRef.current) return;
+    prevExternalEvalTriggerRef.current = externalEvalTrigger;
+    const sysId = externalSystemId || selectedSystemId;
+    if (sysId && selectedRunId) {
+      const sysObj = v4Systems.find((s) => s.systemId === sysId);
+      void runCompareSides(sysId, selectedRunId, sysObj);
+    }
+  }, [externalEvalTrigger, externalSystemId, runCompareSides, selectedRunId, selectedSystemId, v4Systems]);
+
+  // 响应外部指定单局 evalId 切换
+  useEffect(() => {
+    if (!externalEvalId || activeRecord?.evalId === externalEvalId) return;
+    void (async () => {
+      try {
+        const res = await evalApi.getV4Evaluation(externalEvalId);
+        if (res.evaluation && res.evaluation.runId === selectedRunId) {
+          setActiveRecord(res.evaluation);
+          setSelectedSystemId(res.evaluation.systemId);
+          prevExternalSystemIdRef.current = res.evaluation.systemId;
+          setFocusSide(externalFocusSide || 'ALL');
+        }
+      } catch {
+        // ignore
+      }
+    })();
+  }, [externalEvalId, activeRecord?.evalId, externalFocusSide, selectedRunId]);
+
   const handleSelectHistory = async (evalId: string) => {
     try {
       const res = await evalApi.getV4Evaluation(evalId);
       if (res.evaluation) {
         setActiveRecord(res.evaluation);
         setSelectedSystemId(res.evaluation.systemId);
-        setFocusSide('ALL');
+        prevExternalSystemIdRef.current = res.evaluation.systemId;
+        onSwitchSystemId?.(res.evaluation.systemId);
+        setFocusSide(externalFocusSide || 'ALL');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -280,7 +419,9 @@ export function CockpitView({
     }
   }, [selectedEvidence]);
 
-  const sides = activeRecord?.sides ?? [];
+  const rawSides = activeRecord?.sides ?? [];
+  const filteredKnownSides = rawSides.filter((s) => !/^(未知|unknown|n\/a|-)$/i.test(s.trim()));
+  const sides = filteredKnownSides.length > 0 ? filteredKnownSides : rawSides;
   const overall = activeRecord?.overall ?? null;
   const bySide = activeRecord?.bySide ?? {};
   const metricSnapshots = activeRecord?.metricSnapshots ?? [];
@@ -401,174 +542,282 @@ export function CockpitView({
     URL.revokeObjectURL(url);
   };
 
+  const allNodesMissing = Boolean(
+    activeRecord && executiveInsights.totalNodeCount > 0 && executiveInsights.validNodeCount === 0,
+  );
+
+  const missingReasonSamples = useMemo(() => {
+    if (!allNodesMissing) return [] as string[];
+    const uniq = new Set<string>();
+    for (const n of executiveInsights.unavailNodes) {
+      const msg = (n.missingDataReason || '').trim();
+      if (msg) uniq.add(msg);
+      if (uniq.size >= 3) break;
+    }
+    return [...uniq];
+  }, [allNodesMissing, executiveInsights.unavailNodes]);
+
+  const effectiveSysId = externalSystemId || selectedSystemId;
+  const recommendedAltSystem = useMemo(() => {
+    if (!allNodesMissing) return null;
+    return (
+      v4Systems.find(
+        (s) =>
+          s.systemId !== effectiveSysId &&
+          /corridor|roe|走廊|bs/i.test(`${s.systemId} ${s.name}`),
+      ) ?? null
+    );
+  }, [allNodesMissing, effectiveSysId, v4Systems]);
+
   return (
     <div className="flex flex-col gap-3.5 text-slate-100">
-      {/* ════════════════════ 第 1 层：单行统一控制台 + 历史评估切换条 ════════════════════ */}
-      <section className="rounded-xl border border-[#30363d] bg-[#161b22] p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* 推演样本 */}
-            <label className="flex items-center gap-1.5 text-xs">
-              <span className="text-[11px] font-medium text-slate-400">推演样本:</span>
-              <select
-                aria-label="选择推演样本"
-                value={selectedRunId}
-                onChange={(e) => onSelectRun(e.target.value)}
-                className="h-8 max-w-[230px] rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none cursor-pointer"
-              >
-                {runs.map((r) => (
-                  <option key={r.runId} value={r.runId}>
-                    {r.scenarioName || r.runId}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {/* V4 评估体系下拉选择器 */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-medium text-slate-400">评估体系:</span>
-              <UnifiedAssetSelector
-                value={selectedSystemId}
-                options={systemSelectorOptions}
-                placeholder="选择评估体系..."
-                searchPlaceholder="搜索体系名称或 ID..."
-                accent="indigo"
-                onChange={(sysId) => {
-                  setSelectedSystemId(sysId);
-                  const sysObj = v4Systems.find((s) => s.systemId === sysId);
-                  if (selectedRunId) {
-                    void runCompareSides(sysId, selectedRunId, sysObj);
-                  }
-                }}
-              />
+      {/* ════════════════════ 第 1 层：控制台（嵌入模式下收口为轻量历史与导出条，杜绝双顶栏） ════════════════════ */}
+      {embedded ? (
+        (historyList.length > 0 || activeRecord || onOpenV4SystemCanvas) && (
+          <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d]/80 bg-[#161b22]/75 px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {historyList.length > 0 ? (
+                <>
+                  <span className="text-slate-400">已存评估：</span>
+                  {historyList.slice(0, 6).map((item) => {
+                    const isActive = activeRecord?.evalId === item.evalId;
+                    return (
+                      <div
+                        key={item.evalId}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 transition ${
+                          isActive
+                            ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                            : 'border-[#30363d] bg-[#0d1117] text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectHistory(item.evalId)}
+                          className="inline-flex items-center gap-1.5 cursor-pointer"
+                          title={`${item.systemName} · ${item.createdAt}`}
+                        >
+                          <span className="max-w-[180px] truncate">{item.systemName}</span>
+                          <span className="font-mono text-[10px] text-cyan-300">
+                            {item.overallScore !== null ? `${item.overallScore.toFixed(1)}分` : '缺数'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteHistory(item.evalId)}
+                          title="删除该条历史评估记录"
+                          className="ml-0.5 rounded p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              ) : (
+                <span className="text-slate-400">
+                  当前体系：<span className="text-slate-200">{activeSystemDag?.name || effectiveSysId}</span>
+                </span>
+              )}
             </div>
 
-            {/* 动态阵营切片胶囊 */}
-            {sides.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!activeRecord}
+                onClick={handleExportMd}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 text-[11px] text-slate-200 hover:border-slate-500 disabled:opacity-40 transition cursor-pointer"
+              >
+                <Download className="h-3 w-3 text-slate-400" />
+                <span>导出简报</span>
+              </button>
+              {onOpenV4SystemCanvas && (
                 <button
                   type="button"
-                  onClick={() => setFocusSide('ALL')}
-                  className={`rounded-md px-2 py-1 transition cursor-pointer ${
-                    focusSide === 'ALL'
-                      ? 'bg-indigo-600/35 font-semibold text-indigo-200'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
+                  onClick={onOpenV4SystemCanvas}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
                 >
-                  全部阵营 ({sides.length})
+                  <span>编辑体系</span>
+                  <ArrowRight className="h-3 w-3" />
                 </button>
-                {sides.map((side) => (
+              )}
+            </div>
+          </section>
+        )
+      ) : (
+        <section className="rounded-xl border border-[#30363d] bg-[#161b22] p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* 推演样本 */}
+              <label className="flex items-center gap-1.5 text-xs">
+                <span className="text-[11px] font-medium text-slate-400">推演样本:</span>
+                <select
+                  aria-label="选择推演样本"
+                  value={selectedRunId}
+                  onChange={(e) => onSelectRun(e.target.value)}
+                  className="h-8 max-w-[230px] rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none cursor-pointer"
+                >
+                  {runs.map((r) => (
+                    <option key={r.runId} value={r.runId}>
+                      {formatRunDisplayName(r, runs)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {/* V4 评估体系下拉选择器 */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-400">评估体系:</span>
+                <UnifiedAssetSelector
+                  value={selectedSystemId}
+                  options={systemSelectorOptions}
+                  placeholder="选择评估体系..."
+                  searchPlaceholder="搜索体系名称或 ID..."
+                  accent="indigo"
+                  onChange={(sysId) => {
+                    setSelectedSystemId(sysId);
+                    const sysObj = v4Systems.find((s) => s.systemId === sysId);
+                    if (selectedRunId) {
+                      void runCompareSides(sysId, selectedRunId, sysObj);
+                    }
+                  }}
+                />
+              </div>
+
+              {/* 动态阵营切片胶囊 */}
+              {sides.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#30363d] bg-[#0d1117] p-0.5 text-[11px]">
                   <button
-                    key={`pill-${side}`}
                     type="button"
-                    onClick={() => setFocusSide(side)}
+                    onClick={() => setFocusSide('ALL')}
                     className={`rounded-md px-2 py-1 transition cursor-pointer ${
-                      focusSide === side
-                        ? 'bg-cyan-600/30 font-semibold text-cyan-200'
+                      focusSide === 'ALL'
+                        ? 'bg-indigo-600/35 font-semibold text-indigo-200'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {side}
+                    全部阵营 ({sides.length})
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={evaluating || !selectedRunId || !selectedSystemId}
-              onClick={() => {
-                const sysObj = v4Systems.find((s) => s.systemId === selectedSystemId);
-                void runCompareSides(selectedSystemId, selectedRunId, sysObj);
-              }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50 transition cursor-pointer"
-            >
-              {evaluating ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5 fill-current" />
+                  {sides.map((side) => (
+                    <button
+                      key={`pill-${side}`}
+                      type="button"
+                      onClick={() => setFocusSide(side)}
+                      className={`rounded-md px-2 py-1 transition cursor-pointer ${
+                        focusSide === side
+                          ? 'bg-cyan-600/30 font-semibold text-cyan-200'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {side}
+                    </button>
+                  ))}
+                </div>
               )}
-              <span>{evaluating ? '评估中...' : '运行评估'}</span>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setMcdaOpen((prev) => !prev)}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition cursor-pointer ${
-                mcdaOpen
-                  ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
-                  : 'border-[#30363d] bg-[#0d1117] text-slate-200 hover:border-cyan-500/50'
-              }`}
-            >
-              <GitCompare className="h-3.5 w-3.5 text-cyan-400" />
-              <span>多方案优选</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!activeRecord}
-              onClick={handleExportMd}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 text-xs text-slate-200 hover:border-slate-500 disabled:opacity-40 transition cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5 text-slate-400" />
-              <span>导出简报</span>
-            </button>
-
-            {onOpenV4SystemCanvas && (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={onOpenV4SystemCanvas}
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+                disabled={evaluating || !selectedRunId || !selectedSystemId}
+                onClick={() => {
+                  const sysObj = v4Systems.find((s) => s.systemId === selectedSystemId);
+                  void runCompareSides(selectedSystemId, selectedRunId, sysObj);
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-indigo-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50 transition cursor-pointer"
               >
-                <span>评估体系</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                {evaluating ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                )}
+                <span>{evaluating ? '评估中...' : '运行评估'}</span>
               </button>
-            )}
-          </div>
-        </div>
 
-        {/* 历史评估记录条 */}
-        {historyList.length > 0 && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#30363d]/70 pt-2 text-[11px]">
-            <span className="text-slate-400">已存评估：</span>
-            {historyList.slice(0, 6).map((item) => {
-              const isActive = activeRecord?.evalId === item.evalId;
-              return (
-                <div
-                  key={item.evalId}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 transition ${
-                    isActive
-                      ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
-                      : 'border-[#30363d] bg-[#0d1117] text-slate-400 hover:text-slate-200'
-                  }`}
+              <button
+                type="button"
+                onClick={() => setMcdaOpen((prev) => !prev)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition cursor-pointer ${
+                  mcdaOpen
+                    ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                    : 'border-[#30363d] bg-[#0d1117] text-slate-200 hover:border-cyan-500/50'
+                }`}
+              >
+                <GitCompare className="h-3.5 w-3.5 text-cyan-400" />
+                <span>多方案优选</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeRecord}
+                onClick={handleExportMd}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#30363d] bg-[#0d1117] px-2.5 text-xs text-slate-200 hover:border-slate-500 disabled:opacity-40 transition cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-400" />
+                <span>导出简报</span>
+              </button>
+
+              {onOpenV4SystemCanvas && (
+                <button
+                  type="button"
+                  onClick={onOpenV4SystemCanvas}
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/10 px-2.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
                 >
-                  <button
-                    type="button"
-                    onClick={() => void handleSelectHistory(item.evalId)}
-                    className="inline-flex items-center gap-1.5 cursor-pointer"
-                    title={`${item.systemName} · ${item.createdAt}`}
-                  >
-                    <span className="max-w-[160px] truncate">{item.systemName}</span>
-                    <span className="font-mono text-[10px] text-cyan-300">
-                      {item.overallScore !== null ? `${item.overallScore.toFixed(1)}分` : '缺数'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteHistory(item.evalId)}
-                    title="删除该条历史评估记录"
-                    className="ml-0.5 rounded p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
+                  <span>评估体系</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </section>
+
+          {/* 历史评估记录条 */}
+          {historyList.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#30363d]/70 pt-2 text-[11px]">
+              <span className="text-slate-400">已存评估：</span>
+              {historyList.slice(0, 6).map((item) => {
+                const isActive = activeRecord?.evalId === item.evalId;
+                const hasDupName =
+                  historyList.slice(0, 6).filter((h) => h.systemName === item.systemName).length > 1;
+                const timeTag = item.createdAt
+                  ? item.createdAt.slice(5, 16).replace('T', ' ')
+                  : item.evalId.slice(-4);
+                return (
+                  <div
+                    key={item.evalId}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 transition ${
+                      isActive
+                        ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                        : 'border-[#30363d] bg-[#0d1117] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectHistory(item.evalId)}
+                      className="inline-flex items-center gap-1.5 cursor-pointer"
+                      title={`${item.systemName} · ${item.createdAt}`}
+                    >
+                      <span className="max-w-[160px] truncate">{item.systemName}</span>
+                      {hasDupName && (
+                        <span className="font-mono text-[10px] text-slate-500">{timeTag}</span>
+                      )}
+                      <span className="font-mono text-[10px] text-cyan-300">
+                        {item.overallScore !== null ? `${item.overallScore.toFixed(1)}分` : '缺数'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteHistory(item.evalId)}
+                      title="删除该条历史评估记录"
+                      className="ml-0.5 rounded p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {errorMsg && (
         <div className="flex items-center justify-between rounded-lg border border-rose-500/50 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-200">
@@ -586,8 +835,8 @@ export function CockpitView({
         </div>
       )}
 
-      {/* 按需展开：多方案 MCDA 横向优选 */}
-      {mcdaOpen && (
+      {/* 按需展开：多方案 MCDA 横向优选（仅独立模式下显示） */}
+      {!embedded && mcdaOpen && (
         <CockpitMcdaDrawer
           runs={runs}
           systemId={selectedSystemId}
@@ -612,7 +861,7 @@ export function CockpitView({
               <div className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
                 <span>
-                  当前样本规模较大（{selectedRunMeta.unitCount} 个单元），已跳过首屏自动计算；请点击「运行评估」执行并自动缓存结果。
+                  当前样本规模较大（{selectedRunMeta.unitCount} 个单元），已跳过首屏自动计算；请点击右上角「执行评估」执行并自动缓存结果。
                 </span>
               </div>
             </div>
@@ -632,6 +881,7 @@ export function CockpitView({
               const colorHex = DYNAMIC_SIDE_COLORS[idx % DYNAMIC_SIDE_COLORS.length];
               const score = sEval?.overallScore ?? null;
               const rawScore = sEval?.rawOverallScore ?? null;
+              const sideUnavailable = isAllUnavailable(sEval);
               const isCapped =
                 sEval?.gateVerdict === 'DISQUALIFIED' &&
                 rawScore !== null &&
@@ -659,9 +909,10 @@ export function CockpitView({
                       <span className="text-xs font-semibold text-slate-100">{side}</span>
                     </div>
                     <span
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClass(sEval?.gateVerdict)}`}
+                      title={sEval?.gateVerdict}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClass(sEval?.gateVerdict, sideUnavailable)}`}
                     >
-                      {sEval?.gateVerdict ?? 'PASS'}
+                      {sideUnavailable ? '数据缺失' : (sEval?.gateVerdict ? formatVerdictLabel(sEval.gateVerdict) : '待评估')}
                     </span>
                   </div>
 
@@ -688,30 +939,44 @@ export function CockpitView({
             })
           ) : (
             <div className="sm:col-span-2 xl:col-span-3 flex flex-col justify-between rounded-xl border border-[#30363d] bg-[#161b22] p-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Scale className="h-4 w-4 text-indigo-400" />
-                  <span className="text-xs font-semibold text-slate-100">
-                    {activeRecord?.systemName || '综合效能评估'}
-                  </span>
-                </div>
-                <span
-                  className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClass(overall?.gateVerdict)}`}
-                >
-                  {overall?.gateVerdict ?? (evaluating || loadingHistory ? '计算中' : '待评估')}
-                </span>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="font-mono text-3xl font-bold tabular-nums text-white">
-                  {overall?.overallScore !== null && overall?.overallScore !== undefined
-                    ? overall.overallScore.toFixed(1)
-                    : '--'}
-                </span>
-                <span className="text-xs text-slate-500">/ 100</span>
-              </div>
-              <div className="mt-2 text-[11px] text-slate-400">
-                权重覆盖率：{overall ? `${(overall.availableWeightRatio * 100).toFixed(0)}%` : '--'}
-              </div>
+              {(() => {
+                const overallUnavailable = isAllUnavailable(overall);
+                return (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Scale className="h-4 w-4 text-indigo-400" />
+                        <span className="text-xs font-semibold text-slate-100">
+                          {activeRecord?.systemName || activeSystemDag?.name || '综合效能评估'}
+                        </span>
+                      </div>
+                      <span
+                        title={overall?.gateVerdict}
+                        className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${verdictBadgeClass(overall?.gateVerdict, overallUnavailable)}`}
+                      >
+                        {overallUnavailable
+                          ? '数据缺失'
+                          : overall?.gateVerdict
+                            ? formatVerdictLabel(overall.gateVerdict)
+                            : evaluating || loadingHistory
+                              ? '计算中'
+                              : '待评估'}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className="font-mono text-3xl font-bold tabular-nums text-white">
+                        {overall?.overallScore !== null && overall?.overallScore !== undefined
+                          ? overall.overallScore.toFixed(1)
+                          : '--'}
+                      </span>
+                      <span className="text-xs text-slate-500">/ 100</span>
+                    </div>
+                    <div className="mt-2 text-[11px] text-slate-400">
+                      权重覆盖率：{overall ? `${(overall.availableWeightRatio * 100).toFixed(0)}%` : '--'}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -739,20 +1004,30 @@ export function CockpitView({
               <span className="text-slate-400">安全门控审计</span>
               <span
                 className={`font-mono font-semibold ${
-                  executiveInsights.violatedGateCount > 0 ? 'text-rose-300' : 'text-emerald-300'
+                  allNodesMissing
+                    ? 'text-amber-300'
+                    : executiveInsights.violatedGateCount > 0
+                      ? 'text-rose-300'
+                      : 'text-emerald-300'
                 }`}
               >
-                {executiveInsights.totalGates === 0
-                  ? '无门控触发'
-                  : executiveInsights.violatedGateCount > 0
-                    ? `${executiveInsights.violatedGateCount} / ${executiveInsights.totalGates} 项触发告警`
-                    : `${executiveInsights.totalGates} 项全部通过`}
+                {allNodesMissing
+                  ? '数据缺失'
+                  : executiveInsights.totalGates === 0
+                    ? '无门控触发'
+                    : executiveInsights.violatedGateCount > 0
+                      ? `${executiveInsights.violatedGateCount} / ${executiveInsights.totalGates} 项触发告警`
+                      : `${executiveInsights.totalGates} 项全部通过`}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#30363d]/70 bg-[#0d1117] px-2.5 py-1.5">
-              <span className="text-slate-400">实证节点完整度</span>
-              <span className="font-mono text-slate-200">
+              <span className="text-slate-400">节点数据完整度</span>
+              <span
+                className={`font-mono ${
+                  allNodesMissing ? 'text-amber-300' : 'text-slate-200'
+                }`}
+              >
                 {executiveInsights.totalNodeCount > 0
                   ? `${executiveInsights.validNodeCount} / ${executiveInsights.totalNodeCount} 有效${
                       executiveInsights.unavailNodes.length > 0
@@ -766,20 +1041,76 @@ export function CockpitView({
         </div>
       </section>
 
-      {/* ════════════════════ 第 3 层：多维可视化双栏分析区 ════════════════════ */}
-      <CockpitChartsSection
-        overall={overall}
-        sides={sides}
-        focusSide={focusSide}
-        dimensions={dimensions}
-        leafPoints={leafPoints}
-      />
+      {/* ════════════════════ 第 3 层：多维可视化双栏分析区（全缺数时替换为可操作诊断引导卡） ════════════════════ */}
+      {allNodesMissing ? (
+        <section className="rounded-xl border border-amber-500/40 bg-amber-950/15 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                <span>
+                  当前样本缺乏「{activeRecord?.systemName || effectiveSysId}」所需的底层数据（0 /{' '}
+                  {executiveInsights.totalNodeCount} 有效，权重覆盖率 0%）
+                </span>
+              </div>
+              <p className="text-xs text-slate-300">
+                缺数节点不生成默认得分或空雷达图。常见原因：当前加载的是轻量 BS 状态帧样例，而所选体系依赖完整的 44 类推演 CSV 底表。
+              </p>
+              {missingReasonSamples.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-amber-200/85">
+                  {missingReasonSamples.map((reason, idx) => (
+                    <li key={idx}>{reason}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {recommendedAltSystem && onSwitchSystemId && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchSystemId(recommendedAltSystem.systemId)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 cursor-pointer"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>切换至「{recommendedAltSystem.name}」并评估</span>
+                </button>
+              )}
+              {onRequestScanDir && (
+                <button
+                  type="button"
+                  onClick={onRequestScanDir}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                >
+                  <FolderSearch className="h-3.5 w-3.5" />
+                  <span>扫描导入完整 CSV 目录</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setReviewTab('gates')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#0d1117] px-3 py-1.5 text-xs text-slate-200 hover:border-slate-500 cursor-pointer"
+              >
+                <span>查看缺数明细</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : (
+        <CockpitChartsSection
+          overall={overall}
+          sides={sides}
+          focusSide={focusSide}
+          dimensions={dimensions}
+          leafPoints={leafPoints}
+        />
+      )}
 
       {/* ════════════════════ 第 4 层：深度复盘 4 页签区 ════════════════════ */}
       <section className="overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22]">
         <div
           role="tablist"
-          aria-label="评估深度复盘页签"
+          aria-label="评估明细页签"
           className="flex flex-wrap items-center justify-between gap-2 border-b border-[#30363d] bg-[#0d1117] px-3.5 py-2"
         >
           <div className="flex flex-wrap items-center gap-1.5">
@@ -834,7 +1165,7 @@ export function CockpitView({
           )}
         </div>
 
-        <div className="max-h-[420px] min-h-[220px] overflow-auto">
+        <div ref={reviewBodyRef} className="max-h-[420px] min-h-[220px] overflow-auto">
           {reviewTab === 'hierarchy' && (
             <table className="w-full border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 border-b border-[#30363d] bg-[#0d1117] text-[11px] text-slate-400">
@@ -854,7 +1185,7 @@ export function CockpitView({
                   ) : (
                     <th className="px-3 py-2 font-medium whitespace-nowrap text-right">得分</th>
                   )}
-                  <th className="px-3 py-2 font-medium whitespace-nowrap text-right">下钻</th>
+                  <th className="px-3 py-2 font-medium whitespace-nowrap text-right">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#30363d]/60">
@@ -1107,7 +1438,7 @@ export function CockpitView({
                 </h4>
                 {executiveInsights.unavailNodes.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-[#30363d] p-4 text-center text-xs text-emerald-300/80">
-                    所有实证节点数据完整，无缺数项
+                    所有节点数据完整，无缺数项
                   </div>
                 ) : (
                   <table className="w-full border-collapse rounded-lg border border-[#30363d] text-left text-xs">
@@ -1124,7 +1455,7 @@ export function CockpitView({
                           <td className="px-3 py-2 font-medium text-slate-200">{n.label}</td>
                           <td className="px-3 py-2 font-mono text-[11px] text-slate-400">{n.nodeId}</td>
                           <td className="px-3 py-2 text-amber-200/90">
-                            {n.missingDataReason || '推演日志缺少必要底表或字段'}
+                            {formatMissingReasonCn(n.missingDataReason)}
                           </td>
                         </tr>
                       ))}
@@ -1136,8 +1467,8 @@ export function CockpitView({
           )}
 
           {reviewTab === 'evidence' && (
-            <div className="p-3.5 space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-2.5">
+              <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-[#30363d]/70 bg-[#161b22] px-3.5 py-2.5">
                 {sides.length > 0 && (
                   <select
                     value={evidenceSideFilter}
@@ -1163,11 +1494,11 @@ export function CockpitView({
               </div>
 
               {filteredEvidenceItems.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#30363d] p-6 text-center text-xs text-slate-500">
+                <div className="mx-3.5 mb-3.5 rounded-lg border border-dashed border-[#30363d] p-6 text-center text-xs text-slate-500">
                   暂无可展示的物理证据溯源记录
                 </div>
               ) : (
-                <div className="divide-y divide-[#30363d]/60 rounded-lg border border-[#30363d] bg-[#0d1117]">
+                <div className="mx-3.5 mb-3.5 divide-y divide-[#30363d]/60 rounded-lg border border-[#30363d] bg-[#0d1117]">
                   {filteredEvidenceItems.slice(0, 80).map((ev) => (
                     <div
                       key={ev.id}
@@ -1210,7 +1541,7 @@ export function CockpitView({
             <div className="p-4">
               {reportHtml ? (
                 <div
-                  className="prose prose-invert prose-sm max-w-none text-slate-200"
+                  className="markdown-report overflow-x-auto max-w-none"
                   dangerouslySetInnerHTML={{ __html: reportHtml }}
                 />
               ) : (

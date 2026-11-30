@@ -323,15 +323,15 @@ const COMMON_SNIPPETS = [
     ],
   },
   {
-    category: '4. 标准二维契约产出',
+    category: '4. 标准二维表输出',
     items: [
       {
-        label: '红蓝阵营长表 (推荐契约)',
+        label: '红蓝阵营长表 (推荐格式)',
         desc: '产出标准的二维指标 DataFrame (必须赋值给 output_df)',
         code: 'output_df = pd.DataFrame({\n    "分方": ["Blue", "Red"],\n    "评估分值": [0.88, 0.65],\n    "战损单元数": [1, 3],\n    "阵位保持时长": [1240.0, 890.0]\n})\n',
       },
       {
-        label: '标量归约单值表',
+        label: '全表汇总单值表',
         desc: '全演习全局综合效能指标单一汇总产出',
         code: 'output_df = pd.DataFrame([{\n    "全局作战效能分": 0.852,\n    "战损交换比": 0.333,\n    "航路遵从度": 0.941\n}])\n',
       },
@@ -908,7 +908,7 @@ output_df = pd.DataFrame({
           }`}
         >
           <Target className="h-3.5 w-3.5" />
-          <span>输出契约 ({outputColumns.length}列)</span>
+          <span>输出字段 ({outputColumns.length}列)</span>
         </button>
       </div>
 
@@ -1042,7 +1042,7 @@ output_df = pd.DataFrame({
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-semibold text-slate-200 flex items-center gap-1">
             <Target className="h-3 w-3 text-cyan-400" />
-            <span>产出数据列契约 ({outputColumns.length} 列)</span>
+            <span>输出数据列 ({outputColumns.length} 列)</span>
           </span>
           {(() => {
             const hasDf = activeTestResult?.output?.__is_dataframe__ && Array.isArray(activeTestResult.output.columns);
@@ -1064,10 +1064,10 @@ output_df = pd.DataFrame({
                   if (onSyncOutputColumns) onSyncOutputColumns(cols);
                 }}
                 className="text-[9px] text-cyan-300 hover:text-cyan-200 bg-cyan-950/80 border border-cyan-800/70 px-1.5 py-0.5 rounded transition flex items-center gap-1"
-                title="从当前试算成功的产出提取所有字段列同步至契约"
+                title="从当前试算成功的输出提取所有字段列同步到输出字段"
               >
                 <Sparkles className="h-2.5 w-2.5" />
-                <span>⚡ 试算同步</span>
+                <span>试算同步</span>
               </button>
             );
           })()}
@@ -1114,13 +1114,13 @@ output_df = pd.DataFrame({
                 if (onSyncOutputColumns) onSyncOutputColumns(merged);
               }}
               className="w-full mt-1.5 px-2 py-1 rounded bg-fuchsia-950/70 hover:bg-fuchsia-900 border border-fuchsia-800/80 text-[10px] text-fuchsia-300 transition flex items-center justify-between group shadow-sm"
-              title="根据代码中 COLS/DataFrame 静态语法推断出的列，一键填充至契约"
+              title="根据代码中 COLS/DataFrame 静态语法推断出的列，自动填充至契约"
             >
               <span className="flex items-center gap-1">
                 <Sparkles className="h-3 w-3 text-fuchsia-400 group-hover:rotate-12 transition-transform" />
                 <span>代码推断检测到 {inferredColumns.length} 列</span>
               </span>
-              <span className="underline font-bold text-[9px]">⚡ 一键采纳</span>
+              <span className="underline font-bold text-[9px]">采纳同步</span>
             </button>
           )}
 
@@ -1209,7 +1209,7 @@ output_df = pd.DataFrame({
             >
               <CheckCircle2 className="h-3 w-3 shrink-0" />
               <span className="truncate">
-                {scriptStatus.mode === 'dataframe' ? 'DataFrame 契约就绪 (output_df)' : '函数契约 evaluate'}
+                {scriptStatus.mode === 'dataframe' ? 'DataFrame 格式就绪 (output_df)' : '函数入口 evaluate'}
               </span>
             </span>
           ) : (
@@ -1402,7 +1402,7 @@ output_df = pd.DataFrame({
                         : 'bg-red-950/80 text-red-300 border border-red-800/80'
                     }`}
                   >
-                    {activeTestResult.status === 'success' ? '✔ 运行成功' : '✖ 运行异常'}
+                    {activeTestResult.status === 'success' ? '运行成功' : '运行异常'}
                   </span>
                   <span className="text-[10px] text-cyan-400 font-mono">
                     耗时: {activeTestResult.latencyMs} ms
@@ -1416,7 +1416,7 @@ output_df = pd.DataFrame({
                       className="px-2 py-0.5 rounded bg-amber-950/80 border border-amber-800/80 text-amber-300 hover:text-amber-200 text-[10px] font-mono flex items-center gap-1 transition"
                       title="点击代码平滑滚动并高亮报错行"
                     >
-                      <span>📍 错误行: 第 {activeTestResult.errorLine} 行</span>
+                      <span>错误行: 第 {activeTestResult.errorLine} 行</span>
                       <ArrowRight className="h-2.5 w-2.5" />
                     </button>
                   )}
@@ -1437,7 +1437,7 @@ output_df = pd.DataFrame({
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      📊 数据表格 (DataGrid)
+                      数据表格
                     </button>
                     <button
                       type="button"
@@ -1451,7 +1451,7 @@ output_df = pd.DataFrame({
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      📜 控制台 (stdout)
+                      控制台 (stdout)
                     </button>
                     <button
                       type="button"
@@ -1465,7 +1465,7 @@ output_df = pd.DataFrame({
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      📈 可视化
+                      图表预览
                     </button>
                   </div>
                   <button
@@ -1503,7 +1503,7 @@ output_df = pd.DataFrame({
                                 className="px-2 py-0.5 rounded bg-cyan-950/80 border border-cyan-800/80 text-cyan-300 hover:bg-cyan-900 transition flex items-center gap-1"
                               >
                                 <Sparkles className="h-2.5 w-2.5" />
-                                <span>⚡ 采纳此 {activeTestResult.output.columns.length} 列为下游契约</span>
+                                <span>采纳这 {activeTestResult.output.columns.length} 列作为输出字段</span>
                               </button>
                             )}
                           </div>
@@ -1554,7 +1554,7 @@ output_df = pd.DataFrame({
                         <div className="h-full flex flex-col">
                           <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1 px-1">
                             <span className="flex items-center gap-1.5 text-cyan-400 font-mono">
-                              <span>⚡ 结构化字典产出 (已自动映射为单行表格)</span>
+                              <span>字典输出（已转为单行表格）</span>
                             </span>
                             <span className="text-[9px] text-slate-500 font-mono">共 {Object.keys(activeTestResult.output).filter(k => !k.startsWith('__')).length} 个字段</span>
                           </div>
@@ -1637,7 +1637,7 @@ output_df = pd.DataFrame({
                   {debugTab === 'viz' && (
                     <div className="h-full flex flex-col overflow-auto">
                       {activeTestResult.output ? (
-                        <AlgorithmOutputVisualizer output={activeTestResult.output} title="试算产出结构透视" />
+                        <AlgorithmOutputVisualizer output={activeTestResult.output} title="试算输出结构预览" />
                       ) : (
                         <div className="text-slate-500 text-center py-6 text-xs">暂无图表数据</div>
                       )}
@@ -1709,13 +1709,13 @@ output_df = pd.DataFrame({
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                    <span>Python 算法模型沉浸式工作台 (Zen Mode)</span>
+                    <span>Python 脚本编辑器</span>
                     <span className="font-mono text-[10px] text-fuchsia-400 bg-fuchsia-950/60 border border-fuchsia-800/60 rounded px-2 py-0.5">
                       CodeMirror 6 + CPython 3.12
                     </span>
                   </h3>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    大屏算法编辑、上游入参多表分组点注、光标感知插入与真机沙箱试算闭环
+                    支持查看上游输入表字段、点击插入变量并在本地沙箱中试运行
                   </p>
                 </div>
               </div>
@@ -1746,7 +1746,7 @@ output_df = pd.DataFrame({
               <div className="lg:col-span-2 border-r border-slate-800 flex flex-col bg-[#080d19]">
                 <div className="border-b border-slate-800/80 bg-[#0a0f1d] px-4 py-2 flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-300 flex items-center gap-2">
-                    <span>算法主程序 (标准 DataFrame 契约)</span>
+                    <span>算法主程序 (标准 DataFrame 输出)</span>
                     <span className="text-[10px] font-mono text-slate-500">output_df = ...</span>
                   </span>
                   <div className="flex items-center gap-2">

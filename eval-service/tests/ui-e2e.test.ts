@@ -98,33 +98,128 @@ test('全栈 UI 构建产物与六大工作台无头浏览器端到端交互验�
       assert.ok(box && box.width > 120 && box.height > 100, `[${label}] ECharts canvas 尺寸异常: ${JSON.stringify(box)}`);
     };
 
-    // 1. 首屏加载新版 V4 Cockpit 评估总控台
+    // 1. 首屏加载新版 V4 Cockpit 评估总控台（档案与配置解耦）
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-    const cockpitSampleSelect = page.locator('#panel-cockpit').getByLabel('选择推演样本');
-    await cockpitSampleSelect.waitFor({ state: 'visible', timeout: 15_000 });
-    await cockpitSampleSelect.selectOption('gj11_pl15_bvr_real');
+    const cockpitPanel = page.locator('#panel-cockpit');
+    await cockpitPanel.getByLabel('评估档案列表').waitFor({ state: 'visible', timeout: 15_000 });
+    assert.equal(
+      await cockpitPanel.getByRole('button', { name: /新建评估/ }).count(),
+      1,
+      '页面上应当仅存在右上角唯一一个「新建评估」按钮',
+    );
+    await cockpitPanel.getByRole('button', { name: /新建评估/ }).click();
+
+    const configPanel = cockpitPanel.getByLabel('评估任务配置面板');
+    await configPanel.waitFor({ state: 'visible', timeout: 10_000 });
+    await configPanel.getByText(/请先输入推演数据目录并点击/).waitFor({ state: 'visible', timeout: 5_000 });
+    const allCaseChecks = configPanel.locator('input[type="checkbox"][aria-label^="选择方案 "]');
+    assert.equal(await allCaseChecks.count(), 0);
+    await configPanel.getByRole('button', { name: /从已入库样本中选择/ }).click();
+    await allCaseChecks.first().waitFor({ state: 'visible', timeout: 5_000 });
+    const checkCount = await allCaseChecks.count();
+    let gj11Checked = false;
+    for (let i = 0; i < checkCount; i++) {
+      const cb = allCaseChecks.nth(i);
+      const label = (await cb.getAttribute('aria-label')) ?? '';
+      if (/GJ[-_ ]?11/i.test(label)) {
+        if (!(await cb.isChecked())) await cb.check();
+        gj11Checked = true;
+      } else if (await cb.isChecked()) {
+        await cb.uncheck();
+      }
+    }
+    if (!gj11Checked) throw new Error('未能找到 GJ11 方案复选框');
+    await configPanel.getByRole('button', { name: '开始评估' }).click();
+
     await page.waitForSelector('#panel-cockpit canvas', { timeout: 30_000 });
-    await page.locator('#panel-cockpit').getByText('已存评估：').waitFor({ state: 'visible', timeout: 30_000 });
+    await cockpitPanel.getByText('已存评估：').waitFor({ state: 'visible', timeout: 30_000 });
     await assertNoHorizontalOverflow('1440-cockpit');
     await assertVisibleCanvasDrawn('#panel-cockpit', 'cockpit');
 
     // 验证「层次得分明细」展示客观指标徽标，并点击「明细表」一键联动跳转「体系指标明细」页签
-    await page.locator('#panel-cockpit').getByText('客观指标').first().waitFor({ state: 'visible', timeout: 10_000 });
-    await page.locator('#panel-cockpit').getByRole('button', { name: '明细表' }).first().click();
-    await page.locator('#panel-cockpit').getByRole('button', { name: '导出 CSV' }).waitFor({ state: 'visible', timeout: 5_000 });
-    await page.locator('#panel-cockpit').getByRole('tab', { name: /层次得分明细/ }).click();
+    await cockpitPanel.getByText('客观指标').first().waitFor({ state: 'visible', timeout: 10_000 });
+    await cockpitPanel.getByRole('button', { name: '明细表' }).first().click();
+    await cockpitPanel.getByRole('button', { name: '导出 CSV' }).waitFor({ state: 'visible', timeout: 5_000 });
+    await cockpitPanel.getByRole('tab', { name: /层次得分明细/ }).click();
 
     // 验证右栏三视角切换（指标热力矩阵 / 短板四象限）
-    await page.locator('#panel-cockpit').getByRole('button', { name: '指标热力矩阵' }).click();
+    await cockpitPanel.getByRole('button', { name: '指标热力矩阵' }).click();
     await page.waitForTimeout(150);
-    await page.locator('#panel-cockpit').getByRole('button', { name: '短板四象限' }).click();
+    await cockpitPanel.getByRole('button', { name: '短板四象限' }).click();
     await page.waitForTimeout(150);
-    await page.locator('#panel-cockpit').getByRole('button', { name: '分维度对比' }).click();
+    await cockpitPanel.getByRole('button', { name: '分维度对比' }).click();
 
-    // 点击「多方案优选」并执行 TOPSIS + VIKOR 排序
-    await page.locator('#panel-cockpit').getByRole('button', { name: '多方案优选' }).click();
-    await page.locator('#panel-cockpit').getByRole('button', { name: /执行 TOPSIS \+ VIKOR 对比/ }).click();
-    await page.locator('#panel-cockpit').getByText('Rank #1').first().waitFor({ state: 'visible', timeout: 60_000 });
+    // 验证「调整并重跑」不再显示「强制重新计算」与「直接查看旧结果」，提交按钮为「重新评估」
+    await cockpitPanel.getByRole('button', { name: '调整并重跑' }).click();
+    await configPanel.waitFor({ state: 'visible', timeout: 5_000 });
+    await configPanel.getByRole('button', { name: '重新评估' }).waitFor({ state: 'visible', timeout: 5_000 });
+    assert.equal(
+      await configPanel.getByText('强制重新计算').count(),
+      0,
+      '调整并重跑模式不应再出现「强制重新计算」勾选框',
+    );
+    await configPanel.getByLabel('关闭配置面板').click();
+    await configPanel.waitFor({ state: 'hidden', timeout: 5_000 });
+
+    // 验证多局次方案中「清空 / 单选 / 全选 / 多方案按需展开选局次」交互与「新建评估」空白态
+    const mcScanRoot = path.join(tmpDir, 'mc-chip-scan');
+    const mcCsvDir = path.join(mcScanRoot, 'MC多局交互样例', 'EventExport_CSV');
+    fs.mkdirSync(mcCsvDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mcCsvDir, '2026-11-28_0.31.14_SimInfo.csv'),
+      [
+        'Scenario,MonteCarloID,MonteCarloIteration,TimelineID,Time,ReferenceTime',
+        'MCScn,mc-e2e-chip,1,tl-mc-1,0,0',
+        'MCScn,mc-e2e-chip,2,tl-mc-2,0,0',
+        'MCScn,mc-e2e-chip,3,tl-mc-3,0,0',
+      ].join('\n'),
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(mcCsvDir, '2026-11-28_0.31.14_SideCreated.csv'),
+      [
+        'Scenario,MC_Run,TimelineID,Time,SideName,SideID',
+        'MCScn,1,tl-mc-1,0,红方,s1',
+        'MCScn,2,tl-mc-2,0,红方,s1',
+        'MCScn,3,tl-mc-3,0,红方,s1',
+      ].join('\n'),
+      'utf-8',
+    );
+
+    await cockpitPanel.getByRole('button', { name: /新建评估/ }).click();
+    await configPanel.waitFor({ state: 'visible', timeout: 5_000 });
+    await configPanel.getByText(/请先输入推演数据目录并点击/).waitFor({ state: 'visible', timeout: 5_000 });
+    assert.equal(await allCaseChecks.count(), 0);
+
+    await configPanel.getByLabel('扫描目录路径').fill(mcScanRoot);
+    await configPanel.getByRole('button', { name: '扫描并导入' }).click();
+    await configPanel.getByText(/将运行：蒙特卡洛稳定性 \(3局\)/).waitFor({ state: 'visible', timeout: 10_000 });
+    await configPanel.getByRole('button', { name: '清空' }).click();
+    await configPanel.getByText('请至少勾选 1 个局次').waitFor({ state: 'visible', timeout: 5_000 });
+    assert.equal(await configPanel.getByRole('button', { name: '开始评估' }).isDisabled(), true);
+    await configPanel.getByRole('button', { name: '第 2 局' }).click();
+    await configPanel.getByText(/将运行：单局对抗复盘/).waitFor({ state: 'visible', timeout: 5_000 });
+    await configPanel.getByRole('button', { name: '全选' }).click();
+    await configPanel.getByText(/将运行：蒙特卡洛稳定性 \(3局\)/).waitFor({ state: 'visible', timeout: 5_000 });
+
+    await configPanel.getByRole('button', { name: /从已入库样本中选择/ }).click();
+    await allCaseChecks.first().waitFor({ state: 'visible', timeout: 5_000 });
+    const checkCount2 = await allCaseChecks.count();
+    if (checkCount2 >= 2) {
+      for (let i = 0; i < checkCount2; i++) {
+        const cb = allCaseChecks.nth(i);
+        if (!(await cb.isChecked())) {
+          await cb.check();
+          break;
+        }
+      }
+      await configPanel.getByText(/将运行：多变量案对照/).waitFor({ state: 'visible', timeout: 5_000 });
+      await configPanel.getByRole('button', { name: '选局次' }).first().click();
+      await configPanel.getByRole('button', { name: '收起局次' }).first().waitFor({ state: 'visible', timeout: 5_000 });
+    }
+    await configPanel.getByLabel('关闭配置面板').click();
+    await configPanel.waitFor({ state: 'hidden', timeout: 5_000 });
+    await cockpitPanel.getByText('已存评估：').waitFor({ state: 'visible', timeout: 10_000 });
     await snap('01-cockpit-desktop.png');
 
     // 切换物理证据溯源页签并测试原生 <dialog> 详情弹窗（若有证据项）

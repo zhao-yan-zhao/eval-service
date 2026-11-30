@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookOpen,
   Check,
@@ -33,8 +33,6 @@ export function SchemaDictionaryModal({
   catalogList,
   onUpdateCatalog,
 }: SchemaDictionaryModalProps) {
-  if (!isOpen) return null;
-
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedTableId, setSelectedTableId] = useState<string>(
@@ -42,6 +40,17 @@ export function SchemaDictionaryModal({
   );
   const [importStatus, setImportStatus] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
 
   // 提取分类列表
   const categories = useMemo(() => {
@@ -122,7 +131,7 @@ export function SchemaDictionaryModal({
         }
 
         if (importedTables.length === 0) {
-          throw new Error('导入的规范字典为空！');
+          throw new Error('导入的字典为空');
         }
 
         setIsSaving(true);
@@ -135,10 +144,10 @@ export function SchemaDictionaryModal({
         });
 
         onUpdateCatalog(importedTables);
-        setImportStatus(`✅ 成功导入并持久化 ${importedTables.length} 个规范事件表！`);
+        setImportStatus(`已导入并保存 ${importedTables.length} 个事件表`);
         setTimeout(() => setImportStatus(''), 4000);
       } catch (err) {
-        setImportStatus(`❌ 导入失败: ${err instanceof Error ? err.message : String(err)}`);
+        setImportStatus(`导入失败: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
         setIsSaving(false);
       }
@@ -158,20 +167,30 @@ export function SchemaDictionaryModal({
         tables: ALL_SPEC_EVENTS,
       });
       onUpdateCatalog(ALL_SPEC_EVENTS);
-      setImportStatus('✅ 已成功恢复官方默认 46 类规范字典！');
+      setImportStatus('已恢复默认 46 类事件表字典');
       setTimeout(() => setImportStatus(''), 3000);
     } catch (err) {
-      setImportStatus(`❌ 恢复失败: ${String(err)}`);
+      setImportStatus(`恢复失败: ${String(err)}`);
     } finally {
       setIsSaving(false);
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="F1 仿真输出规范事件表与字段元数据字典"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 font-sans animate-in fade-in duration-200"
+    >
       <div className="flex h-[88vh] w-[92vw] max-w-7xl flex-col rounded-2xl border border-slate-700 bg-[#0b1120] text-slate-100 shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex h-16 items-center justify-between border-b border-slate-800 bg-[#0f172a] px-6">
+        <div className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0f172a] px-6 py-3 shrink-0">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
               <BookOpen className="h-5 w-5" />
@@ -189,7 +208,7 @@ export function SchemaDictionaryModal({
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                作为中台评估元数据基底，定义了事件表物理字段、量纲单位与战术含义，支持外部导入编辑与全量持久化
+                定义仿真事件表的字段名称、量纲单位与含义，支持导入导出和本地保存
               </p>
             </div>
           </div>
@@ -437,7 +456,7 @@ export function SchemaDictionaryModal({
         {/* Footer */}
         <div className="flex h-12 items-center justify-between border-t border-slate-800 bg-[#0d1424] px-6 text-xs text-slate-400">
           <div>
-            <span>元数据字典支持导入自定义 JSON 文件覆盖或扩充字段定义，持久化于服务端与本地。</span>
+            <span>元数据字典支持导入自定义 JSON 文件覆盖或扩充字段定义，并保存在服务端与本地。</span>
           </div>
           <button
             type="button"

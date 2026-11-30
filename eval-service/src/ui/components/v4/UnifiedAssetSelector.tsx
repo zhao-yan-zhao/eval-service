@@ -187,7 +187,7 @@ export function UnifiedAssetSelector({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-full z-50 mt-1.5 w-[330px] sm:w-[370px] overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] shadow-2xl shadow-black/70">
+        <div className="absolute left-0 top-full z-50 mt-1.5 w-[300px] sm:w-[340px] max-w-[90vw] overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] shadow-2xl shadow-black/70">
           <div className="border-b border-[#30363d] bg-[#161b22] p-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />

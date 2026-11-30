@@ -236,6 +236,9 @@ export function DagNodeItem({
     const s = node.summary;
 
     if (node.status === 'unavailable') {
+      const cleanReason = (s?.missingDataReason || '推演日志中缺少对应底表或字段')
+        .replace(/Upstream node\(s\) unavailable:\s*/gi, '上游节点缺数：')
+        .replace(/\bunavailable\b/gi, '缺数');
       return (
         <div className="flex flex-col gap-0.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
@@ -244,9 +247,9 @@ export function DagNodeItem({
           </div>
           <div
             className="truncate text-[10px] text-slate-400"
-            title={s?.missingDataReason || '推演日志中缺少对应底表或关键字段'}
+            title={cleanReason}
           >
-            {s?.missingDataReason || '推演日志中缺少对应底表或字段'}
+            {cleanReason}
           </div>
         </div>
       );
@@ -357,6 +360,42 @@ export function DagNodeItem({
           </div>
           <div className="truncate text-[10px] text-slate-400" title={s?.subtitle}>
             {s?.subtitle || (s?.gateMode === 'hard' ? '硬红线：违例总分封顶 ≤ 39' : '软红线：违例触发告警')}
+          </div>
+        </div>
+      );
+    }
+
+    if (s?.role === 'metric_proxy' || node.kind === 'metric_proxy') {
+      const hasRaw = s?.rawValue !== undefined && s?.rawValue !== null;
+      const rawDisplay = hasRaw
+        ? typeof s!.rawValue === 'number'
+          ? Number.isInteger(s!.rawValue)
+            ? String(s!.rawValue)
+            : Number((s!.rawValue as number).toFixed(4)).toString()
+          : s!.rawValue
+            ? '是 (TRUE)'
+            : '否 (FALSE)'
+        : node.status === 'idle'
+          ? '待评估'
+          : '数据表已就绪';
+      return (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <span
+              className={`font-mono text-sm font-bold tabular-nums ${
+                hasRaw
+                  ? 'text-emerald-300'
+                  : node.status === 'idle'
+                    ? 'text-slate-400'
+                    : 'text-cyan-300'
+              }`}
+            >
+              {rawDisplay}
+            </span>
+            <span className="font-mono text-[10px] text-slate-400">实测输入</span>
+          </div>
+          <div className="truncate text-[10px] text-slate-400" title={s?.subtitle || s?.metricId}>
+            {s?.subtitle || s?.metricId || '客观指标输入'}
           </div>
         </div>
       );
@@ -637,10 +676,10 @@ export function DagNodeItem({
               onDrillDown?.(node.id);
             }}
             className="inline-flex shrink-0 items-center gap-1 rounded border border-[#30363d] bg-[#161b22] px-1.5 py-0.5 text-[10px] font-medium text-slate-200 transition hover:border-cyan-400/60 hover:bg-cyan-500/15 hover:text-cyan-200 cursor-pointer"
-            title={node.drillDownLabel || '穿透下钻至上游实证依据'}
+            title={node.drillDownLabel || '查看上游明细'}
           >
             <ArrowDownRight className="h-3 w-3 text-cyan-400" />
-            <span>{node.drillDownLabel || '下钻溯源'}</span>
+            <span>{node.drillDownLabel || '查看详情'}</span>
           </button>
         )}
       </div>

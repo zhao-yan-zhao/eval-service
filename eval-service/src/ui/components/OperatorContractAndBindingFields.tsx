@@ -866,10 +866,10 @@ export function FieldContractEditorFields({
               type="button"
               onClick={onSyncFromPipeline}
               className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/60 bg-sky-600/30 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-600/50 hover:border-sky-300 shadow-sm transition cursor-pointer"
-              title="从该算子的画布流水线节点中提取所有引用的 CSV 表、字段列及计算参数，保持数据契约对齐"
+              title="从该算子的画布流水线节点中提取引用的 CSV 表、字段列及计算参数"
             >
               <Sparkles className="h-3 w-3 text-sky-300" />
-              <span>同步画布数据契约</span>
+              <span>从画布同步输入输出</span>
             </button>
           )}
           {onOpenPipeline && (
@@ -877,10 +877,10 @@ export function FieldContractEditorFields({
               type="button"
               onClick={onOpenPipeline}
               className="inline-flex items-center gap-1 rounded border border-cyan-400/40 bg-cyan-600/20 px-2 py-1 text-[11px] text-cyan-200 hover:bg-cyan-600/30 cursor-pointer"
-              title="打开画布工坊进行可视化节点拓扑编排"
+              title="打开画布编排"
             >
               <Workflow className="h-3 w-3 text-cyan-300" />
-              <span>🎨 打开画布编排</span>
+              <span>打开画布编排</span>
             </button>
           )}
           {sourceBinding && (
@@ -894,8 +894,8 @@ export function FieldContractEditorFields({
           )}
           <span className="text-[11px] text-slate-400">
             {isBuiltin
-              ? '更新字段映射及「仿真输出规范 / 源文件剖析」反查（不改动内置 TS 计算）'
-              : '更新目录与「仿真输出规范」映射反查（支持点选多值标签，无需手敲分隔符）'}
+              ? '更新字段映射及「仿真输出规范 / 源文件剖析」引用查询（不改动内置 TS 计算）'
+              : '更新目录与「仿真输出规范」映射查询（支持点选多值标签，无需手敲分隔符）'}
           </span>
         </div>
       </div>

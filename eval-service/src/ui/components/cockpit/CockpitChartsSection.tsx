@@ -11,6 +11,23 @@ import {
 
 type RightChartTab = 'bar' | 'heatmap' | 'quadrant';
 
+function formatShortDimName(raw: string): string {
+  const cleaned = raw
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/(综合效能|综合效果|专项评估|效果评估|综合评估|效果)$/g, '')
+    .trim();
+  return cleaned || raw;
+}
+
+function wrapRadarLabel(label: string): string {
+  if (label.length <= 6) return label;
+  if (label.length <= 12) {
+    const mid = Math.ceil(label.length / 2);
+    return `${label.slice(0, mid)}\n${label.slice(mid)}`;
+  }
+  return `${label.slice(0, 6)}\n${label.slice(6, 11)}…`;
+}
+
 interface CockpitChartsSectionProps {
   overall: EvaluationDagOutput | null;
   sides: string[];
@@ -82,7 +99,7 @@ export function CockpitChartsSection({
     }
 
     const indicator = dimensions.map((d) => ({
-      name: d.label.length > 8 ? `${d.label.slice(0, 8)}…` : d.label,
+      name: wrapRadarLabel(formatShortDimName(d.label)),
       max: 100,
     }));
 
@@ -132,16 +149,26 @@ export function CockpitChartsSection({
 
     return {
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'item' },
+      tooltip: {
+        trigger: 'item',
+        formatter: (params: unknown) => {
+          const p = params as { name?: string; value?: number[] };
+          const vals = Array.isArray(p.value) ? p.value : [];
+          const lines = dimensions.map(
+            (d, idx) => `${d.label}: <b>${vals[idx] ?? '--'}</b>`,
+          );
+          return `<b>${p.name ?? ''}</b><br/>${lines.join('<br/>')}`;
+        },
+      },
       legend: {
         bottom: 0,
         textStyle: { color: '#cbd5e1', fontSize: 11 },
       },
       radar: {
         indicator,
-        radius: '62%',
+        radius: '58%',
         center: ['50%', '46%'],
-        axisName: { color: '#cbd5e1', fontSize: 11 },
+        axisName: { color: '#cbd5e1', fontSize: 11, lineHeight: 14 },
         splitNumber: 4,
         splitLine: { lineStyle: { color: '#1e293b' } },
         splitArea: { areaStyle: { color: ['rgba(15,23,42,0.2)', 'rgba(30,41,59,0.25)'] } },
@@ -170,7 +197,9 @@ export function CockpitChartsSection({
       };
     }
 
-    const labels = dimensions.map((d) => `${d.label} (${(d.weight * 100).toFixed(0)}%)`);
+    const labels = dimensions.map(
+      (d) => `${formatShortDimName(d.label)} (${(d.weight * 100).toFixed(0)}%)`,
+    );
 
     if (focusSide !== 'ALL' || sides.length === 0) {
       const targetName = focusSide !== 'ALL' ? focusSide : '综合';
@@ -184,12 +213,24 @@ export function CockpitChartsSection({
       );
       return {
         backgroundColor: 'transparent',
-        tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          formatter: (params: unknown) => {
+            const items = Array.isArray(params)
+              ? (params as Array<{ dataIndex?: number; seriesName?: string; value?: number }>)
+              : [];
+            const idx = items[0]?.dataIndex ?? 0;
+            const fullName = dimensions[idx]?.label ?? '';
+            const rows = items.map((it) => `${it.seriesName}: <b>${it.value ?? '--'}</b>`);
+            return `<b>${fullName}</b><br/>${rows.join('<br/>')}`;
+          },
+        },
         legend: {
           bottom: 0,
           textStyle: { color: '#cbd5e1', fontSize: 11 },
         },
-        grid: { left: 150, right: 24, top: 16, bottom: 38 },
+        grid: { left: 184, right: 24, top: 16, bottom: 38 },
         xAxis: {
           type: 'value',
           min: 0,
@@ -201,7 +242,13 @@ export function CockpitChartsSection({
           type: 'category',
           inverse: true,
           data: labels,
-          axisLabel: { color: '#cbd5e1', fontSize: 11, width: 138, overflow: 'truncate' },
+          axisLabel: {
+            color: '#cbd5e1',
+            fontSize: 11,
+            width: 172,
+            overflow: 'break',
+            lineHeight: 14,
+          },
           axisLine: { lineStyle: { color: '#334155' } },
         },
         series: [
@@ -225,12 +272,24 @@ export function CockpitChartsSection({
 
     return {
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params)
+            ? (params as Array<{ dataIndex?: number; seriesName?: string; value?: number }>)
+            : [];
+          const idx = items[0]?.dataIndex ?? 0;
+          const fullName = dimensions[idx]?.label ?? '';
+          const rows = items.map((it) => `${it.seriesName}: <b>${it.value ?? '--'}</b>`);
+          return `<b>${fullName}</b><br/>${rows.join('<br/>')}`;
+        },
+      },
       legend: {
         bottom: 0,
         textStyle: { color: '#cbd5e1', fontSize: 11 },
       },
-      grid: { left: 150, right: 20, top: 16, bottom: 38 },
+      grid: { left: 184, right: 20, top: 16, bottom: 38 },
       xAxis: {
         type: 'value',
         min: 0,
@@ -242,7 +301,13 @@ export function CockpitChartsSection({
         type: 'category',
         inverse: true,
         data: labels,
-        axisLabel: { color: '#cbd5e1', fontSize: 11, width: 138, overflow: 'truncate' },
+        axisLabel: {
+          color: '#cbd5e1',
+          fontSize: 11,
+          width: 172,
+          overflow: 'break',
+          lineHeight: 14,
+        },
         axisLine: { lineStyle: { color: '#334155' } },
       },
       series: sides.map((side, idx) => ({
@@ -413,7 +478,7 @@ export function CockpitChartsSection({
           return `<b>${p.name ?? ''}</b> (${p.data?.parentLabel ?? ''})<br/>级联权重：${w}%<br/>得分：${s} 分`;
         },
       },
-      grid: { left: 48, right: 24, top: 24, bottom: 38 },
+      grid: { left: 48, right: 24, top: 32, bottom: 38 },
       xAxis: {
         type: 'value',
         name: '级联权重 (%)',
@@ -441,6 +506,7 @@ export function CockpitChartsSection({
           label: {
             show: true,
             position: 'top',
+            distance: 4,
             fontSize: 10,
             color: '#cbd5e1',
             formatter: (params: unknown) => {
@@ -453,6 +519,7 @@ export function CockpitChartsSection({
               return '';
             },
           },
+          labelLayout: { moveOverlap: 'shiftY' },
           markLine: {
             silent: true,
             symbol: 'none',
@@ -469,8 +536,8 @@ export function CockpitChartsSection({
                   xAxis: Number(avgWeight.toFixed(2)),
                   yAxis: 0,
                   label: {
-                    position: 'insideBottomRight',
-                    color: '#fda4af',
+                    position: 'insideTopRight',
+                    color: 'rgba(253, 164, 175, 0.72)',
                     fontSize: 10,
                   },
                 },

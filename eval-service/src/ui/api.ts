@@ -170,10 +170,30 @@ export interface DataSourceProbeResult {
   kind?: 'csv_dir' | 'jsonl_file';
   scenarioName?: string;
   timelineId?: string;
+  isMonteCarlo?: boolean;
+  detectedRunCount?: number;
   fileCount?: number;
   totalSizeBytes?: number;
   tablesFound?: string[];
   error?: string;
+}
+
+export interface PickDataSourcePathResult {
+  cancelled: boolean;
+  path?: string;
+  probe?: DataSourceProbeResult;
+}
+
+export interface DiscoveredDataSourceCandidate {
+  path: string;
+  portablePath: string;
+  kind: 'csv_dir' | 'jsonl_file';
+  scenarioName?: string;
+  fileCount?: number;
+  totalSizeBytes?: number;
+  isMonteCarlo?: boolean;
+  detectedRunCount?: number;
+  alreadyRegistered: boolean;
 }
 
 export interface ImportJobStatus {
@@ -551,6 +571,18 @@ export const evalApi = {
     requestJson<{ probe: DataSourceProbeResult }>('/api/data-sources/probe', {
       method: 'POST',
       body: JSON.stringify({ path }),
+    }),
+
+  pickDataSourcePath: (mode: 'directory' | 'file' = 'directory', initialDir?: string) =>
+    requestJson<PickDataSourcePathResult>('/api/data-sources/pick-path', {
+      method: 'POST',
+      body: JSON.stringify({ mode, ...(initialDir ? { initialDir } : {}) }),
+    }),
+
+  discoverDataSources: (extraRoots?: string[]) =>
+    requestJson<{ items: DiscoveredDataSourceCandidate[] }>('/api/data-sources/discover', {
+      method: 'POST',
+      body: JSON.stringify(extraRoots?.length ? { extraRoots } : {}),
     }),
 
   upsertDataSource: (source: {
@@ -1308,4 +1340,51 @@ export const evalApi = {
 
   getStudyReportUrl: (studyId: string) =>
     `/api/v4/studies/${encodeURIComponent(studyId)}/report?format=markdown`,
+
+  syncFromF1Proxy: (dryRun = false) =>
+    requestJson<{
+      ok: boolean;
+      created: number;
+      skipped: number;
+      failed: number;
+      totalIndexed?: number;
+    }>('/api/v5/ingest/sync-from-f1', {
+      method: 'POST',
+      body: JSON.stringify({ dryRun }),
+    }),
 };
+
+/**
+ * 为存在重名的推演样本追加可区分的批次或 RunID 短后缀，避免下拉列表出现完全同名的条目
+ */
+export function formatRunDisplayName(
+  run: Pick<StoredRunSummary, 'runId' | 'scenarioName' | 'scenarioPath' | 'monteCarloId' | 'timelineId'>,
+  allRuns: Array<Pick<StoredRunSummary, 'runId' | 'scenarioName'>>,
+): string {
+  const baseName = (run.scenarioName || run.runId).replace(/\s*\(EventExport_CSV\)/i, '').trim();
+  const duplicateCount = allRuns.filter(
+    (item) => (item.scenarioName || item.runId).replace(/\s*\(EventExport_CSV\)/i, '').trim() === baseName,
+  ).length;
+  if (duplicateCount <= 1) {
+    return baseName;
+  }
+
+  let tag = '';
+  if (run.scenarioPath) {
+    const parts = run.scenarioPath.replace(/\\/g, '/').split('/').filter(Boolean);
+    const parent = parts.find((p) => !/^eventexport_csv$/i.test(p) && !/^mc[-_]?\d+$/i.test(p) && p !== baseName);
+    if (parent && parent !== baseName) {
+      tag = parent;
+    }
+  }
+  if (!tag && run.monteCarloId) {
+    tag = run.monteCarloId.slice(-8);
+  }
+  if (!tag && run.timelineId) {
+    tag = run.timelineId.slice(-6);
+  }
+  const shortId = run.runId.slice(-6);
+  const suffix = tag && tag !== shortId ? `${tag} · #${shortId}` : `#${shortId}`;
+  return `${baseName} [${suffix}]`;
+}
+

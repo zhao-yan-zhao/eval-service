@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EvalSqliteStore } from '../src/adapters/sqlite-store.ts';
+import { CURRENT_SCHEMA_VERSION } from '../src/adapters/legacy-migrator.ts';
 import { createEvalApp } from '../src/server.ts';
 
 test('EvalSqliteStore 初始化 (V4) 与 V4 三库表结构自动建表与种子装载', () => {
@@ -8,7 +9,7 @@ test('EvalSqliteStore 初始化 (V4) 与 V4 三库表结构自动建表与种子
   const stats = sqlite.getStats();
 
   assert.equal(stats.dbPath, ':memory:');
-  assert.equal(sqlite.getSchemaVersion(), '4.1.0');
+  assert.equal(sqlite.getSchemaVersion(), CURRENT_SCHEMA_VERSION);
   assert.ok(stats.counts.v4Operators >= 42, `V4 算子应至少包含 42 项，实测: ${stats.counts.v4Operators}`);
   assert.ok(stats.counts.v4Effects >= 10, `V4 效果库应至少包含预置项，实测: ${stats.counts.v4Effects}`);
   assert.ok(stats.counts.v4MetricGraphs >= 2, `V4 指标图应至少包含 2 个预置图，实测: ${stats.counts.v4MetricGraphs}`);

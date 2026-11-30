@@ -528,3 +528,444 @@
   - `npm --prefix eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，0 阻断）。
   - `npm --prefix eval-service test`：全量 **155/155 项测试（18 个套件）100% 通过（0 fail，0 skipped）**。
   - `npm --prefix eval-service run typecheck`：本次修改文件 **0 errors**（既有未提交文件 `src/ui/App.tsx` 第 239/251 行存在 2 处 `TS2686` 报错）。
+
+---
+
+## 体验优化：统一评估驾驶舱单顶栏收口、纯自动识别模式与 Fail-Closed 实证引导（已完成 ✅）
+
+- **完成时间**：2026-11-30
+- **核心改动**：
+  - **消除双顶栏割裂**：[`src/ui/components/CockpitView.tsx`](src/ui/components/CockpitView.tsx) 新增 `embedded` 受控嵌入模式与外部同步属性（`externalSystemId`、`externalFocusSide`、`externalEvalTrigger`、`onSwitchSystemId`、`onRequestScanDir`、`onEvaluatingChange`），在驾驶舱嵌入单局复盘态时隐藏重复样本/体系下拉与旧版「多方案优选」按钮，仅保留紧凑历史评估胶囊、`导出简报`与`编辑体系`快捷入口，彻底解决顶栏与内层体系状态不一致问题。
+  - **纯自动识别模式与外置方案槽位条**：重构 [`src/ui/components/cockpit/CockpitControlBar.tsx`](src/ui/components/cockpit/CockpitControlBar.tsx) 与 [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)，移除手动 3-Tab 切换，改由 `deriveCockpitMode()` 随所选方案与局次数纯自动派生并在顶栏左侧展示只读状态徽章（`单局复盘` / `蒙特卡洛 (1×N)` / `多变量案对照 (M×N)`）；第二行始终外置方案槽位条（单方案时支持样本切换、多局胶囊勾删与右侧 `+ 添加对比方案` / `扫描导入对比方案`；≥2 个方案时自动展开 `★ 基线 VS 变量方案` 横向对比槽位）。
+  - **Fail-Closed 状态纠偏与缺数引导卡**：[`src/ui/components/CockpitView.tsx`](src/ui/components/CockpitView.tsx) 新增 `isAllUnavailable()` 判定，全缺数（`overallScore === null && availableWeightRatio === 0`）时主状态与分方卡显示琥珀色 `数据缺失`、安全门控显示 `未实证（数据缺失）`（绝不误报绿色 `PASS`），并将空白双栏图表替换为可操作的「实证数据缺失诊断卡片」（展示缺数原因，提供一键切换至适配 BS 帧的专项体系、扫描导入 CSV 目录或跳转缺数明细）。
+  - **图表可读性提升**：[`src/ui/components/cockpit/CockpitChartsSection.tsx`](src/ui/components/cockpit/CockpitChartsSection.tsx) 优化雷达图与柱状图一级能力维度短名格式化及双行换行策略，Tooltip 悬停展示完整全称。
+  - **E2E 用例对齐**：同步更新 [`tests/ui-e2e.test.ts`](tests/ui-e2e.test.ts) 验证单局复盘 ↔ 多变量案对照的自动识别流转。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，耗时 `9.71s`，0 阻断）。
+  - `npx --prefix d:\Projects\F1-AI-feat-eval-service\eval-service tsx --test tests/ui-e2e.test.ts tests/v4-study-compare.test.ts`：**5/5 通过（0 fail）**。
+  - 说明：此前全量测试中另有 2 项既有 Python 环境断言失败（[`tests/python-worker.test.ts`](tests/python-worker.test.ts) 预期 `^3\.10\.` 而本机为 `3.12.10`，及 [`tests/v4-operators-mission-combat-cost.test.ts`](tests/v4-operators-mission-combat-cost.test.ts) Pandas `DatetimeArray` 转换），与本次 UI 改造无关，未作改动。
+
+---
+
+## 完善：多局 / 多方案层次树骨架对齐与客观指标实证统计（已完成 ✅）
+
+- **完成时间**：2026-11-30
+- **核心改动**：
+  - **客观指标 `rawValue` 统计与权重透传**：[`src/engine/mc-statistics.ts`](src/engine/mc-statistics.ts) 扩展 `StudyRunNodeValue` 与 `StudyDiffMatrixRow`（新增 `weight`、`isObjectiveMetric`），针对无百分制 `score` 的底层 `metric` 节点自动基于 `rawValue` 统计 `均值 ± SD`、`Δ`、`Welch t-test` 与 `Cohen's d`，并同步灌入 `nodeScores` 供箱线图点击联动。
+  - **自顶向下 DFS 树序提取**：[`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts) 重构 `extractNodeValuesFromEval()`，从 `terminalEffectNodeId` 沿 `edges` 做 DFS 展开（`体系总分 → 一级能力域 → 二级效果 → 客观指标`），透传边权重与 `parentId`，并自动过滤门控节点以免污染雷达图维度。
+  - **可折叠树形表与雷达图短名换行**：[`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx) 为单方案稳定性「分层统计树」与多变量案「分层差分热力矩阵」统一补齐父子折叠按钮、`[全部展开 / 仅看能力域与效果]` 一键切换、权重百分比胶囊与 `客观指标` 徽标，并对雷达图长轴标签进行短名换行与全称 Tooltip 优化。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：生产构建通过（`2840 modules transformed`，耗时 `7.27s`，0 阻断）。
+  - `npx --prefix d:\Projects\F1-AI-feat-eval-service\eval-service tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**（含新增客观指标 `rawValue` 统计与 `weight` 透传断言）。
+
+---
+
+## 体验与交互全模块巡检修复及文案工程化规范（已完成 ✅）
+
+- **完成时间**：2026-11-30
+- **实现范围**（围绕浏览器端到端实测暴露的 21 项交互/布局/数据展示缺陷与文案去 AI 化）：
+  - **样本命名消歧与配置面板口径统一**：
+    - [`src/ui/api.ts`](src/ui/api.ts)、[`src/ui/App.tsx`](src/ui/App.tsx)、[`src/ui/components/cockpit/cockpit-grouping.ts`](src/ui/components/cockpit/cockpit-grouping.ts)：新增 `formatRunDisplayName()` 自动为同名推演批次追加来源目录/ID 短标识后缀，消除顶部样本与驾驶舱分组重名歧义；`App.tsx` 改用 `Fragment` 消除 JSX UMD `React` 类型报错。
+    - [`src/ui/components/GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)：双库状态改为动态比对 `operatorDbStats.dbPath !== scenarioDbStats.dbPath`（区分「已隔离（双库）」与「单库共用」），内置算子数改为动态读取，失效数据源补充「路径不可达」与「清理」标签，替换裸 LaTeX 符号（`α` / `v`）。
+  - **驾驶舱、MC 统计树与图表防遮挡**：
+    - [`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)：修复 `extractNodeValuesFromEval()` 对仅承载 `TableDataset` 的 `metric` 节点通过 `metricSnapshots`（按 `proxyNodeId` / `metricId`）及父级 `rawValue` 回填标量实测值，解决客观指标列批量显示 `缺数` 问题。
+    - [`src/ui/styles.css`](src/ui/styles.css) 与 [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)、[`src/ui/components/cockpit/CockpitControlBar.tsx`](src/ui/components/cockpit/CockpitControlBar.tsx)、[`src/ui/components/CockpitView.tsx`](src/ui/components/CockpitView.tsx)：补齐 `.markdown-report` 暗色表格排版样式；修复「仅看能力域与效果」误折叠整棵树的问题；同步单方案 MC 样本切换回父级；复盘子标签切换自动复位滚动位置；补全胶囊门控图例与中文化状态文案（效应量/门控/批次状态）。
+    - [`src/ui/components/cockpit/CockpitParetoMcdaTab.tsx`](src/ui/components/cockpit/CockpitParetoMcdaTab.tsx)、[`CockpitChartsSection.tsx`](src/ui/components/cockpit/CockpitChartsSection.tsx)：增大边距与 `labelLayout.moveOverlap` 防止 Y 轴标题与散点标签重叠。
+  - **算子库、编排画布与 V4 二库/三库工作台**：
+    - [`src/ui/components/OperatorLibraryView.tsx`](src/ui/components/OperatorLibraryView.tsx)、[`OperatorInlineEditor.tsx`](src/ui/components/OperatorInlineEditor.tsx)：列表右侧操作列固定粘性定位（`sticky right-0`），传入 `catalog` 解决内联编辑器可选 CSV 表数量为 0 的问题。
+    - [`src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx`](src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx)、[`CanvasInspectorDrawer.tsx`](src/ui/components/pipeline-canvas/CanvasInspectorDrawer.tsx)、[`SchemaDictionaryModal.tsx`](src/ui/components/pipeline-canvas/SchemaDictionaryModal.tsx)：真实场景数据透传溯源元信息避免回退硬编码样例；调整抽屉响应式断点与弹窗 `Escape`/遮罩关闭及 `v4RunModalOpen` 声明顺序。
+    - [`src/ui/components/dag-canvas/DagCanvasBoard.tsx`](src/ui/components/dag-canvas/DagCanvasBoard.tsx)、[`DagNodeItem.tsx`](src/ui/components/dag-canvas/DagNodeItem.tsx)、[`src/ui/components/v4/MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)：修复小地图遮挡按钮与全貌多列排布防止 38 节点纵向堆叠；`metric_proxy` 节点展示实测数值与本地化诊断提示；体系 DAG 同步 `/api/v4/evaluations` 已存结论，统一 `EvaluationDagOutput` 必填字段与有效权重覆盖/门控告警提示。
+  - **数据拓扑、字段字典、源文件剖析、数据库浏览与实时监测**：
+    - [`src/ui/components/DataRelationGraphView.tsx`](src/ui/components/DataRelationGraphView.tsx)、[`SimulationCatalogPanel.tsx`](src/ui/components/SimulationCatalogPanel.tsx)、[`SourceProfilePanel.tsx`](src/ui/components/SourceProfilePanel.tsx)、[`DataExplorerView.tsx`](src/ui/components/DataExplorerView.tsx)：补齐布局图标并在中宽屏显示文案、修复关联抽屉溢出；字段字典补充算子中文名（保留算子 ID）与列宽换行；CSV 行数条形图固定 `interval: 0` + 滚动容器及粘性「查看」列；数据库浏览区分双库实际状态、应用样本消歧并补充空航迹/空事件与 CSV 标签引导；清理 `GlobalSettingsModal.tsx` 与 `PythonCodeEditor.tsx` 中的营销/AI 化文案。
+    - [`src/realtime/monitor.ts`](src/realtime/monitor.ts) 与 [`src/ui/components/RealtimeMonitorView.tsx`](src/ui/components/RealtimeMonitorView.tsx)：无定时器手动注入异常帧后置为 `paused` 避免锁定播放与单步按钮；去重内置 JSONL 源，本地化流状态/毁伤/事件类型/告警严重度文案，规范 `.json` 导出按钮，并保留 E2E 人工处置状态文本契约。
+- **实测验证（2026-11-30）**：
+  - `npm run typecheck`（`tsc --noEmit`）：通过（0 errors）。
+  - `npm run build:ui`（`vite build`）：通过（`2840 modules transformed`，产物输出至 `dist-ui/`）。
+  - `npm test`（`tsx --test tests/**/*.test.ts`）：**155/157 通过（18 个套件，0 skipped）**；仅余 2 项既有本机 Python 3.12 环境断言失败（[`tests/python-worker.test.ts`](tests/python-worker.test.ts) 预期 `^3\.10\.` 实际 `3.12.10`，及 [`tests/v4-operators-mission-combat-cost.test.ts`](tests/v4-operators-mission-combat-cost.test.ts) Pandas `DatetimeArray` 转换），其余全数通过。
+
+---
+
+## 修复：蒙特卡洛方案重复局次膨胀（10 局变 20 局）（已完成 ✅）
+
+- **完成时间**：2026-11-30 11:09
+- **核心改动**：
+  - [`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)：重构 `makeStableRunId()`，移除 `studyId` 与 `caseId` 依赖，改为按规范化目录路径/`monteCarloId` + `timelineId` 生成跨 Study 稳定 `runId`，防止重复创建 Study 时同一局反复入库并提升跨研究缓存命中率。
+  - [`src/ui/components/cockpit/cockpit-grouping.ts`](src/ui/components/cockpit/cockpit-grouping.ts)：在 `groupRunsIntoCases()` 中增加按 `timelineId`（及 MC `mcRun` 兜底）的物理局次去重，自动折叠历史重复写入的 `study_*` 记录，保持真实局数显示。
+  - [`tests/v4-study-compare.test.ts`](tests/v4-study-compare.test.ts)：在 `cockpit-grouping` 单测补充跨 `runId` 同 `timelineId` 去重断言。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，耗时 `9.59s`，0 阻断）。
+  - `npx --prefix d:\Projects\F1-AI-feat-eval-service\eval-service tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 修复：评估加载/扫描目录与系统设置数据源双向同步（已完成 ✅）
+
+- **完成时间**：2026-11-30 11:36
+- **核心改动**：
+  - [`src/adapters/data-source-store.ts`](src/adapters/data-source-store.ts)：导出 `isEphemeralTempPath()`，新增 `findByPath()`（兼容目录根与 `/EventExport_CSV` 等价路径匹配），扩展 `listAll(knownRunIds, knownRunPaths)` 使 Study 导入目录正确识别 `importedRunId` 与「已入库 SQLite」状态。
+  - [`src/engine/v4-routes.ts`](src/engine/v4-routes.ts)、[`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)、[`src/server.ts`](src/server.ts)：为 `V4RouteDeps` 新增 `syncDataSource` 钩子；在 `/api/v4/studies/scan-dir` 与 `startStudyBatchJob()` 时自动将方案目录挂载进 `DataSourceStore` 并激活基线方案；在 `GET /api/data-sources` 时自动回填已入库的历史有效本地目录（跳过临时测试路径），确保 `航母侦歼` 等目录立即可见。
+  - [`src/ui/components/GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)：优化 `displayActiveSourceId` 判定，优先按 `importedRunId` 与规范化 `scenarioPath` 匹配当前 `selectedRunId`，消除「当前基准数据」与下方「正在使用/已生效」数据源卡片打架的问题。
+  - [`tests/v4-study-compare.test.ts`](tests/v4-study-compare.test.ts)：在 Study 全链路集成测试中增加 `GET /api/data-sources` 双向同步与基线激活断言。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，耗时 `6.15s`，0 阻断）。
+  - `npx --prefix d:\Projects\F1-AI-feat-eval-service\eval-service tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts tests/data-source-portability.test.ts`：**9/9 通过（0 fail）**。
+
+---
+
+## 修复：多方案评估秒出 0% 覆盖空结果与重复评估按钮清理（已完成 ✅）
+
+- **完成时间**：2026-11-30 13:16
+- **问题根因**：
+  - 驾驶舱从既有入库局组装 `SelectedCaseGroup` 时 `csvDir` 为父目录（如 `D:\F1\EventExport\航母侦歼`，不含 `\EventExport_CSV`），而 `runV4OperatorDag()` 未调用 `locateCsvDirectory()` 导致全部底表判缺，写入了 `availableWeightRatio = 0` 的脏缓存；后续 Study 执行又盲目复用该缓存导致“秒过但无数据”。
+  - 同时 `UnifiedCockpitView` 空白引导卡额外保留了「立即执行批量评估」按钮，与顶栏右上角「执行评估」重复。
+- **核心改动**：
+  - [`src/operators/v4/v4-operator-runner.ts`](src/operators/v4/v4-operator-runner.ts)：在 `runV4OperatorDag()` 入口对 `ctx.csvDir` 自动执行 `locateCsvDirectory()` 解析 `EventExport_CSV` 子目录。
+  - [`src/engine/mc-study-service.ts`](src/engine/mc-study-service.ts)：`startStudyBatchJob()` 复用历史缓存增加有效实证门控（仅当 `availableWeightRatio > 0 || overallScore !== null` 时复用，自动重算 0% 覆盖脏缓存），并对 `executeSystemCompareSidesInternal` 传入 `locateCsvDirectory()` 后的目录。
+  - [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：移除空白引导区重复的「立即执行批量评估」按钮，全页唯一保留顶栏右上角「执行评估」主按钮。
+  - [`tests/v4-study-compare.test.ts`](tests/v4-study-compare.test.ts)：在 Study 全链路测试中刻意传入不含 `EventExport_CSV` 后缀的父目录并校验非空实证均值。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2840 modules transformed`，耗时 `8.86s`，0 阻断）。
+  - `npx --prefix d:\Projects\F1-AI-feat-eval-service\eval-service tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 重构：评估驾驶舱「历史档案只读浏览」与「新建/重跑任务配置」交互解耦与视觉降噪（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:01
+- **核心改动**：
+  - [`src/ui/components/cockpit/CockpitArchiveSidebar.tsx`](src/ui/components/cockpit/CockpitArchiveSidebar.tsx)：新建可折叠左侧统一档案栏，聚合 `v4_studies`（多方案&MC）与非 `study_*` 单局 `v4_eval_results` 档案，支持按类型筛选（全部 / 多方案&MC / 单局）、Inline 重命名、删除及 `[＋ 新建评估]` 触发。
+  - [`src/ui/components/cockpit/CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)：新建可收起评估任务配置抽屉，提供方案勾选、基线标记（`★`）、单方案内嵌 MC 局次胶囊选择、可收起目录扫描导入、评估体系/视角/自动区分体系与时间的档案名配置，以及重复已存配置检测（`直接查看旧结果` / `强制重新计算`）。
+  - [`src/ui/components/CockpitView.tsx`](src/ui/components/CockpitView.tsx)：新增 `externalEvalId` 与 `onEvaluated` 回调，使单局档案浏览与保存与外层总控台档案栏同步。
+  - [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：移除易引发状态冲突的可编辑 `CockpitControlBar`，改为单行只读档案顶栏（含 `[↻ 调整并重跑]` 与 `[＋ 新建评估]`）、新建任务强制分配新 `studyId`、矩阵完成态自动折叠为单行汇总且采用低饱和度暗底色与圆点状态标识、2 方案概览改为 `md:grid-cols-2` 满宽排版，并移除与热力矩阵重复的底部「门控风险对比」页签。
+  - [`tests/ui-e2e.test.ts`](tests/ui-e2e.test.ts)：同步更新首屏 Cockpit E2E 用例，覆盖档案栏、新建评估配置抽屉选择 GJ11 执行评估、指标联动，以及新建抽屉多方案预览取消不破坏只读报告态。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `7.06s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/ui-e2e.test.ts tests/v4-study-compare.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 修复：重复扫描导入目录导致方案膨胀为 4 个（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:15
+- **问题根因**：
+  - 已入库局次在 `groupRunsIntoCases()` 中生成 `mc:...` / `path:...` 格式的 `caseId`，而 `/api/v4/studies/scan-dir` 返回的方案携带扫描生成的 `caseId`。此前 `CockpitEvalConfigPanel` 以 `s.caseId === g.caseId` 判定选中状态，导致二次扫描导入或载入含 `scan_` / `mc:` 混用 ID 的历史配置时，旧 `selectedGroups` 项与新扫描项无法命中去重，出现「界面看似勾选 2 个方案、实际携带 4 个方案（40/40 局）」的问题。
+- **核心改动**：
+  - [`src/ui/components/cockpit/cockpit-grouping.ts`](src/ui/components/cockpit/cockpit-grouping.ts)：导出 `normalizePathKey()` 并新增统一物理方案等价判定工具 `isSameCaseIdentity()`（按 `caseId`、规范 `monteCarloId`、去 `EventExport_CSV` 后缀与统一斜杠的目录路径三级匹配）。
+  - [`src/ui/components/cockpit/CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)：新增 `canonicalizeSelectedGroups()` 对齐规范 `caseId` 并在面板打开时去重；`handleScanDirectory()` 先通过 `isSameCaseIdentity()` 复用既有目录 `CaseGroupItem` 仅追加真正新增的方案；`toggleGroup()`、`toggleRunChip()`、设基线、全选及选中卡片渲染统一改用 `isSameCaseIdentity()` 判定。
+  - [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：`caseGroups` 合并、`onAddScannedCases` 回调及 `handleLoadSavedStudy()` 全部改用 `isSameCaseIdentity()` 规范化 `caseId` 与去重（防止打开旧脏存档重跑继续携带重复方案）。
+  - [`tests/v4-study-compare.test.ts`](tests/v4-study-compare.test.ts)：在 `cockpit-grouping` 单测中补充跨 `caseId` 同 `monteCarloId`、同目录不同斜杠与 `/EventExport_CSV` 后缀的 `isSameCaseIdentity()` 断言。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `9.87s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 优化：「新建评估」默认空白态与「调整并重跑」预填语义分离（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:29
+- **核心改动**：
+  - [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：定义稳定引用常量 `EMPTY_SELECTED_GROUPS`；当配置抽屉模式为 `新建评估` 时传入空数组，仅 `基于当前配置调整并重跑` 才预填当前查看态的 `selectedGroups`。
+  - [`src/ui/components/cockpit/CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)：空选方案时 `autoGeneratedName` 返回空字符串并用 `placeholder` 引导，不再预填任务名称或触发重复档案告警；在面板初始化 `useEffect` 依赖中加入 `modeTitle`，支持抽屉展开状态下直接在「新建评估」与「调整并重跑」间切换同步。
+  - [`tests/ui-e2e.test.ts`](tests/ui-e2e.test.ts)：在 Cockpit E2E 用例补充打开「新建评估」后可见「请至少选择 1 个推演方案」空白态的断言，并适配空勾选后的多方案切换验证。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `10.08s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 优化：「新建评估」先选目录/数据源再显示可选场景（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:36
+- **核心改动**：
+  - [`src/ui/components/cockpit/CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)：新增 `visibleCases` 与 `showLibraryPicker` 状态，`scanDirInput` 改为记住上次成功扫描路径（`localStorage` `f1_eval_last_scan_dir`，初始为空）；「新建评估」打开时默认清空 `visibleCases` 与 `selectedGroups` 并展开目录扫描栏，未加载目录或未点击「从已入库样本中选择 (N)」前不渲染任何历史场景卡片（仅显示空态引导框）；扫描成功后仅展示本次扫描目录的去重场景并保持扫描栏可用；「调整并重跑」则仅回显当前配置涉及的场景并预勾选。
+  - [`tests/ui-e2e.test.ts`](tests/ui-e2e.test.ts)：更新 Cockpit E2E 用例，先断言打开「新建评估」后场景复选框数为 `0` 且展示空态引导提示，再点击「从已入库样本中选择」加载并执行 `GJ11` 评估及多方案预览。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `11.53s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+
+---
+
+## 修复：三库页面宽度统一居中、视口锁定与列表内单层滚动（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:44
+- **核心改动**：
+  - [`src/ui/App.tsx`](src/ui/App.tsx)：移除算子库、指标库、评估体系三库标签页 `<main>` 的 `w-full` 特殊全宽分支，全站统一 `mx-auto max-w-[1440px] px-4 py-4` 居中宽度；在三库标签页激活时将外层根容器锁定为 `flex h-dvh flex-col overflow-hidden`，`<header>`、面包屑与错误横幅标记 `shrink-0`，`<main>` 与活动 `<section>` 启用 `flex-1 min-h-0 flex-col overflow-hidden`，彻底消除外层页面滚动条。
+  - [`src/ui/components/OperatorLibraryView.tsx`](src/ui/components/OperatorLibraryView.tsx)、[`src/ui/components/v4/MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`src/ui/components/v4/SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)：外层工作台容器、顶部工具栏/横幅（`shrink-0`）与表格包裹层通过 `flex-1 min-h-0` 逐级传递剩余视口高度，并将唯一垂直+横向滚动条收口到列表/体系总览表格容器内（`flex-1 min-h-0 overflow-auto`），恢复 `listScrollRef` / `overviewScrollRef` 精确滚动位置记忆与 `sticky` 表头效果。
+  - [`src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx`](src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx)、[`src/ui/components/v4/MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`src/ui/components/v4/SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)：非全屏画布改为 `flex-1 min-h-0` 自适应剩余视口高度，不再使用硬编码 `calc(100dvh-...)` 像素估算。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm --prefix d:\Projects\F1-AI-feat-eval-service\eval-service run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `11.10s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/ui-e2e.test.ts`：**1/1 通过（0 fail）**。
+
+---
+
+## 修复：评估总控台重复新建按钮、「调整并重跑」重算状态及多局场次勾选交互（已完成 ✅）
+
+- **完成时间**：2026-11-30 15:54
+- **核心改动**：
+  - [`src/ui/components/cockpit/CockpitArchiveSidebar.tsx`](src/ui/components/cockpit/CockpitArchiveSidebar.tsx)、[`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：移除左侧档案栏头部重复的 `[+ 新建评估]` 按钮，全屏唯一保留主工作区右上角 `[+ 新建评估]` 主按钮；启动多方案/MC 批量评估时立即清空旧图表 `comparison` 与 `jobState`，确保页面立刻切换为实时进度矩阵（如任务秒级完成则立即拉取结果刷新视图）。
+  - [`src/ui/components/cockpit/CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)：
+    - 「调整并重跑」模式默认 `forceRefresh: true`，不再展示冗余的「档案库中已存在相同配置结果 / 强制重新计算」提示，提交按钮显示为「重新评估」。
+    - 重构多局方案的场次选择交互：卡片网格使用 `items-start` 避免旁边未选卡片被拉高留白；允许自由取消至 0 局（不再静默拦截最后 1 局点击），空局次方案显示「请至少勾选 1 个局次」并禁用提交；新增 `已选 X/N 局` + `[全选]` + `[清空]` 快捷条，一键清空后即可点选单局或部分局次；多方案对照下支持通过 `[选局次 ▾ / 收起局次 ▴]` 按需展开各方案局次。
+  - [`tests/ui-e2e.test.ts`](tests/ui-e2e.test.ts)：补充无头浏览器 E2E 断言，实测单「新建评估」按钮唯一性、「调整并重跑」隐藏「强制重新计算」与「重新评估」按钮，以及构造 3 局 MC 样例目录扫描后 `[清空]` → 空局次禁用提交 → 单选 `第 2 局` → `[全选]` → 多方案 `[选局次]` 全链路交互。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `6.58s`，产物输出至 `dist-ui/`）。
+  - `npx tsx --test tests/v4-study-compare.test.ts tests/ui-e2e.test.ts`：**5/5 通过（0 fail）**。
+
+---
+
+## 优化：评估工具界面文案去 AI 味（已完成 ✅）
+
+- **完成时间**：2026-11-30 16:52
+- **核心改动**：
+  - 清理 UI 组件中的装饰性 Emoji 符号（`📊`、`📝`、`🚀`、`⚡`、`🎨`、`✅`、`❌`、`⚠️`、`⚪` 等）与感叹号结尾提示，改为简洁工程化文案：[`AlgorithmOutputVisualizer.tsx`](src/ui/components/AlgorithmOutputVisualizer.tsx)、[`OperatorContractAndBindingFields.tsx`](src/ui/components/OperatorContractAndBindingFields.tsx)、[`PythonCodeEditor.tsx`](src/ui/components/PythonCodeEditor.tsx)、[`CanvasInspectorDrawer.tsx`](src/ui/components/pipeline-canvas/CanvasInspectorDrawer.tsx)、[`NodeLineageCard.tsx`](src/ui/components/pipeline-canvas/NodeLineageCard.tsx)、[`SchemaDictionaryModal.tsx`](src/ui/components/pipeline-canvas/SchemaDictionaryModal.tsx)。
+  - 将内部架构术语（如「一库 / 二库 / 三库」「中台」「驾驶舱」「底座」「基底」「透传」「双边全景」「沉浸式工作台」）替换为直观业务表述（如「算子库 / 指标库 / 评估体系」「标准资产库」「红蓝双方」「Python 脚本编辑器」）：[`App.tsx`](src/ui/App.tsx)、[`CreateOperatorModal.tsx`](src/ui/components/CreateOperatorModal.tsx)、[`DataExplorerView.tsx`](src/ui/components/DataExplorerView.tsx)、[`GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)、[`OperatorLibraryView.tsx`](src/ui/components/OperatorLibraryView.tsx)、[`SimulationCatalogPanel.tsx`](src/ui/components/SimulationCatalogPanel.tsx)、[`CockpitView.tsx`](src/ui/components/CockpitView.tsx)、[`CockpitArchiveSidebar.tsx`](src/ui/components/cockpit/CockpitArchiveSidebar.tsx)、[`CockpitControlBar.tsx`](src/ui/components/cockpit/CockpitControlBar.tsx)、[`CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)、[`UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)、[`CanvasPreviewTable.tsx`](src/ui/components/pipeline-canvas/CanvasPreviewTable.tsx)、[`PipelineCanvasStudio.tsx`](src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx)、[`MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `10.46s`，产物输出至 `dist-ui/`）。
+  - `npm test`：155/157 通过（含 `tests/ui-e2e.test.ts` 全栈浏览器端到端测试通过；2 项失败为本机 Python 3.12 环境与测试预设 Python 3.10 / pandas dtype 差异所致，与本次 UI 文案改动无关）。
+
+---
+
+## 优化：替换「下钻」与「评估档案」等界面表述（已完成 ✅）
+
+- **完成时间**：2026-11-30 16:56
+- **核心改动**：
+  - 将「下钻指标 / 下钻算子 / 下钻溯源 / 原位下钻 / 单局下钻」等表述统一改为「查看指标 / 查看算子 / 查看详情 / 单局详情」：[`CockpitView.tsx`](src/ui/components/CockpitView.tsx)、[`CockpitControlBar.tsx`](src/ui/components/cockpit/CockpitControlBar.tsx)、[`UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)、[`DagNodeItem.tsx`](src/ui/components/dag-canvas/DagNodeItem.tsx)、[`MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`StudyCompareWorkbench.tsx`](src/ui/components/v4/StudyCompareWorkbench.tsx)、[`SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)。
+  - 将「评估档案 / 档案栏 / 档案名称」替换为「评估记录 / 历史记录 / 任务名称」：[`CockpitArchiveSidebar.tsx`](src/ui/components/cockpit/CockpitArchiveSidebar.tsx)、[`CockpitEvalConfigPanel.tsx`](src/ui/components/cockpit/CockpitEvalConfigPanel.tsx)、[`UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `9.99s`）。
+  - `npx tsx --test tests/ui-e2e.test.ts`：1/1 通过（0 fail）。
+
+---
+
+## 修复：DAG 画布子图折叠方向与可折叠节点判定（已完成 ✅）
+
+- **完成时间**：2026-11-30 17:00
+- **问题根因**：`computeVisibleDagSubgraph` 原本按 `outgoingMap`（下游后继）折叠节点，且 `DagCanvasBoard` 按 `outCounts > 0` 判定可折叠，与三库/二库/一库画布“从左到右汇聚（上游输入/子效果 ➔ 目标效果）”拓扑方向相反；导致点击如「空中巡逻掩护效果」等中间节点折叠时，下游多入边节点无法满足全入边折叠条件，`localHidden.size === 0`，出现“卡片显示 `>` 与 `已折叠子图` 但画布实际未隐藏任何节点”的假折叠现象。
+- **核心改动**：
+  - [`src/ui/components/dag-canvas/types.ts`](src/ui/components/dag-canvas/types.ts)：重构 `computeVisibleDagSubgraph`，改为按逆拓扑序（`[...order].reverse()`）遍历 `incomingMap` 隐藏独占上游前驱节点，保留跨分支共享节点，并将外部可见节点通向折叠子图内部的边桥接为 `外部可见节点 -> 折叠锚点` 虚拟连线。
+  - [`src/ui/components/dag-canvas/DagCanvasBoard.tsx`](src/ui/components/dag-canvas/DagCanvasBoard.tsx)：修正 `collapsibleNodeIds` 判定逻辑，仅对拥有至少一个独占上游前驱（`outTargetsBySource.get(srcId).size <= 1`）或显式分组子节点的节点展示折叠按钮。
+  - [`tests/dag-layout.test.ts`](tests/dag-layout.test.ts)：新增 2 个 `computeVisibleDagSubgraph` 单元测试，覆盖独占上游折叠、跨分支共享节点保留、虚拟桥接边生成以及嵌套折叠逆拓扑序处理。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npx tsx --test tests/dag-layout.test.ts`：**8/8 通过（0 fail）**。
+  - `npm run build:ui`：Vite 生产构建通过。
+
+---
+
+## 优化：进一步清理开发术语与生硬界面表述（已完成 ✅）
+
+- **完成时间**：2026-11-30 17:01
+- **核心改动**：
+  - 将「契约」「透视」「实证」「标量归约」「挂载 / 下挂」「持久化」「裁决」「终态」「工坊」「反查」等偏开发或生硬表述替换为自然业务用语（如「输入输出字段」「结果预览」「数据缺失 / 数据完整度」「全表汇总」「已添加 / 启用」「保存」「人工处理 / 门控结果」「最终输出」「画布编辑器」「引用查询」）：
+    [`AlgorithmOutputVisualizer.tsx`](src/ui/components/AlgorithmOutputVisualizer.tsx)、[`CockpitView.tsx`](src/ui/components/CockpitView.tsx)、[`DataExplorerView.tsx`](src/ui/components/DataExplorerView.tsx)、[`DataRelationGraphView.tsx`](src/ui/components/DataRelationGraphView.tsx)、[`GlobalSettingsModal.tsx`](src/ui/components/GlobalSettingsModal.tsx)、[`OperatorContractAndBindingFields.tsx`](src/ui/components/OperatorContractAndBindingFields.tsx)、[`OperatorInlineEditor.tsx`](src/ui/components/OperatorInlineEditor.tsx)、[`OperatorLibraryView.tsx`](src/ui/components/OperatorLibraryView.tsx)、[`PythonCodeEditor.tsx`](src/ui/components/PythonCodeEditor.tsx)、[`RealtimeMonitorView.tsx`](src/ui/components/RealtimeMonitorView.tsx)、[`UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)、[`cockpit-v4-helpers.ts`](src/ui/components/cockpit/cockpit-v4-helpers.ts)、[`CanvasInspectorDrawer.tsx`](src/ui/components/pipeline-canvas/CanvasInspectorDrawer.tsx)、[`CanvasNodeCard.tsx`](src/ui/components/pipeline-canvas/CanvasNodeCard.tsx)、[`PipelineCanvasStudio.tsx`](src/ui/components/pipeline-canvas/PipelineCanvasStudio.tsx)、[`SchemaDictionaryModal.tsx`](src/ui/components/pipeline-canvas/SchemaDictionaryModal.tsx)、[`MetricDagStudioPanel.tsx`](src/ui/components/v4/MetricDagStudioPanel.tsx)、[`SystemDagStudioPanel.tsx`](src/ui/components/v4/SystemDagStudioPanel.tsx)、[`V4TablePivotPreview.tsx`](src/ui/components/v4/V4TablePivotPreview.tsx)。
+- **实测验证（2026-11-30）**：
+  - `npx tsc --noEmit`：通过（exit code 0）。
+  - `npm run build:ui`：Vite 生产构建通过（`2841 modules transformed`，耗时 `11.86s`）。
+  - `npx tsx --test tests/ui-e2e.test.ts`：1/1 通过（0 fail）。
+
+---
+
+## V5-F1 接入 M0/M1 后端切片：schema 4.2.0 + 异步 ingest/jobs/summary（已完成 ✅）
+
+- **完成时间**：2026-11-30 17:55
+- **实现范围**：
+  - **M0 契约与迁移**：
+    - 新增 [`src/v5/f1-bridge-types.ts`](src/v5/f1-bridge-types.ts)：`F1TaskContext` / `F1EvalBinding` / `F1RunIngestRequest` / `CsvHealthReport` / `F1EvalSummaryLink` / `F1RoundCompareResult` 与轻量运行时规范化。
+    - 新增 [`src/v5/f1-path-policy.ts`](src/v5/f1-path-policy.ts)：allowlist + realpath 校验、`EventExport_CSV` 嵌套探测、多候选歧义与文件数/大小上限。
+    - [`src/adapters/legacy-migrator.ts`](src/adapters/legacy-migrator.ts)：拆分 `SCHEMA_V41` / `SCHEMA_V42`，修复 4.1 块提前写最新版本戳的隐患；新增 4.2 分段迁移（自动备份 + 事务），创建 `f1_task_bindings`、`f1_task_links`、`f1_ingest_jobs`、`v4_eval_feedback` 与索引，`ALTER TABLE v4_eval_results ADD COLUMN summary_v2_json`。
+    - [`src/adapters/sqlite-store.ts`](src/adapters/sqlite-store.ts)：新增 F1 binding / 1:N links（partial unique `is_latest`）/ ingest job / feedback / summary 缓存 CRUD；保留迁移备份路径。
+    - [`docs/schema-4.2.0-f1-bridge.sql`](docs/schema-4.2.0-f1-bridge.sql)：DDL 草案与 schema 代码保持同源字段。
+  - **M1 接入与摘要**：
+    - 新增 [`src/v5/csv-health.ts`](src/v5/csv-health.ts)：复用同一次 `parseCsvDirectoryToSituation` 的 `tableCounts`/BOM，按 catalog gating 输出缺失表与 D6 疑似提示，不二次扫描。
+    - 新增 [`src/v5/summary-builder.ts`](src/v5/summary-builder.ts)：确定性 `EvalSummaryV2`（KPI/维度棒图/雷达/结论/证据时间线），benchmark 优先级 `system.baselineScores` → 上一轮 → 空数组，禁止默认分。
+    - 新增 [`src/v5/v5-service.ts`](src/v5/v5-service.ts) 与 [`src/v5/v5-routes.ts`](src/v5/v5-routes.ts)：`POST /api/v5/ingest/run`（202 + jobId，幂等/409）、`GET /api/v5/jobs/:jobId`、`GET /api/v5/tasks/:taskId/rounds/:roundId/summary`（含 202 evaluating）、`POST /api/v5/tasks/:taskId/compare-rounds`（版本/图/阵营可比性守卫）、`GET /api/v5/health`。
+    - [`src/server.ts`](src/server.ts)：挂载 `/api/v5/*` 并在 app 返回对象暴露 `v5Service`。
+    - 新增 [`tests/v5-f1-bridge.test.ts`](tests/v5-f1-bridge.test.ts)：迁移、路径安全、体检、store CRUD、摘要构建、summary/compare 守卫、HTTP 异步 ingest 幂等共 8 个测试。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过（exit code 0）。
+  - `node --test --test-isolation=none tests/v5-f1-bridge.test.ts`：**8/8 通过（0 fail）**。
+  - `node --test --test-isolation=none` + 迁移用例名过滤 `tests/v4-storage-and-mc.test.ts`：5/5 通过（第 6 个用例依赖 Python 进程，本机沙箱 spawn 受限）。
+  - `node --test --test-isolation=none tests/v4-sqlite-store.test.ts`：3/3 通过。
+  - 说明：本机 DSH 沙箱禁止 `tsx`/`node --test` 子进程与 piped stdio，`npm test`（`tsx --test`）无法在沙箱内完整执行；上述用例改用 Node 24 原生 type stripping + `--test-isolation=none` 在同进程运行。Python 算子/浏览器 E2E 类用例仍受沙箱 spawn 限制，非本次改动引入。
+- **已知边界（待 M2/M3/M4 补齐）**：
+  - 未实现 `POST /api/v5/ingest/batch`（Study 批量建组）、`archive-scan`、`live_push` 实时协议、`eval_alarm` 通道、F1 proxy 侧 `eval-bridge/eval-paths` 与 StatBoard 状态机。
+  - 自动评估依赖体系已有 `metricGraphId`；缺失时 job 标记 `degraded` 并给出 warning，不伪造分数。
+  - `TacticalFeedbackPayload` 持久化表已建，但反馈生成/跨轮注入与 `v4_eval_feedback` 写入仍属 M3。
+
+---
+
+## V5-F1 M1 补齐：批跑 Study 建组与 archive-scan（已完成 ✅）
+
+- **完成时间**：2026-11-30 19:25
+- **核心改动**：
+  - [`src/v5/f1-bridge-types.ts`](src/v5/f1-bridge-types.ts)：新增 `F1BatchIngestRequest`、`F1ArchiveEntry`，以及 `normalizeBatchIngestRequest` / `normalizeArchiveEntries` / `archiveEntryToRunRequest`。
+  - [`src/v5/v5-service.ts`](src/v5/v5-service.ts)：
+    - `ingestBatch`：202 + jobId；按 `task+round+batch-cases` 幂等；`payload` 变化 409。
+    - `runBatchJob`：逐 case 做 allowlist/realpath 校验 → 绑定 → `saveV4Study` → `startStudyBatchJob` → 轮询 `getStudyBatchJob` 进度；任一 case 路径非法快速失败，不建 Study。
+    - `archiveScan`：只消费 proxy 清单（`entries`），不扫盘；支持 `dryRun` 返回 `would=create/skip/invalid`，真实执行复用 `ingestRun` 幂等。
+  - [`src/v5/v5-routes.ts`](src/v5/v5-routes.ts)：挂载 `POST /api/v5/ingest/batch`、`POST /api/v5/ingest/archive-scan`。
+  - [`tests/v5-f1-bridge.test.ts`](tests/v5-f1-bridge.test.ts)：新增 batch 越界快速失败与 archive-scan dryRun 断言。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过（exit code 0）。
+  - `node --test --test-isolation=none tests/v5-f1-bridge.test.ts`：**8/8 通过（0 fail）**。
+- **已知边界**：`runBatchJob` 的进度轮询在进程重启后不会自动恢复（job 会停留在 evaluating）；M4 需补持久化恢复/取消。
+
+---
+
+## V5-F1 M2：live_push 实时会话与 NDJSON 入口（已完成 ✅）
+
+- **完成时间**：2026-11-30 19:45
+- **核心改动**：
+  - [`src/realtime/monitor.ts`](src/realtime/monitor.ts)：
+    - `ActiveRealtimeSession` 增加 `mode/liveSessionId/taskId/roundId/serverId/expiresAt/maxFrames/maxFrameBytes/totalFrames/framesReceived/framesApplied/framesDropped/truncated`。
+    - 新增 `createLiveSession` / `getLiveSession` / `heartbeatLiveSession` / `pushLiveFrame` / `finishLiveSession`，默认 `idleTtl=120s`、`maxSessions=8`、`maxFrames=200k`；live 模式使用 200 帧环形缓冲，不再无限 `s.lines.push`。
+    - 新增 `LiveSessionError`（404/410/413/429 语义）与 30s 过期清扫。
+    - 新增 `pushLiveAlarms`：`F1_ALARM_PUSH_ENABLED=1` 时把 `severity=major` 卡片 POST 到 `F1_PROXY_URL/api/eval-alarms`，3 次退避，失败仅日志。
+  - 新增 [`src/realtime/live-sessions-route.ts`](src/realtime/live-sessions-route.ts)：`POST/GET /api/realtime/live-sessions`、`heartbeat`、`finish`、`frames`；NDJSON 流式逐行解析，单行超限 413、坏行跳过计数、单请求 >100 帧 429。
+  - [`src/server.ts`](src/server.ts)：在 `/api/realtime/*` 前挂载 live-sessions 路由。
+  - [`tests/v5-f1-bridge.test.ts`](tests/v5-f1-bridge.test.ts)：新增 live_push 测试（NDJSON 帧、坏行、心跳、finish 后 410、超帧 413、会话不存在 404）。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过（exit code 0）。
+  - `node --test --test-isolation=none tests/v5-f1-bridge.test.ts`：**9/9 通过（0 fail）**。
+- **已知边界**：
+  - proxy 侧 `/api/eval-alarms` 接收端尚未实现，`F1_ALARM_PUSH_ENABLED` 默认 `0`，当前不会实际推送。
+  - live 会话在进程重启后不恢复；过期会话保留在内存用于状态查询，后续需加 LRU/清理。
+
+---
+
+## V5-F1 M3（eval 侧）：反馈持久化与 D6 可比性守卫（已完成 ✅）
+
+- **完成时间**：2026-11-30 20:05
+- **核心改动**：
+  - 新增 [`src/v5/feedback-builder.ts`](src/v5/feedback-builder.ts)：从 `EvaluationDagOutput + EvaluationSystemDag + SituationModel` 确定性生成 `TacticalFeedbackPayload`（弱项诊断、directives、doctrine patches，零 LLM）。
+  - [`src/v5/v5-service.ts`](src/v5/v5-service.ts)：单局自动评估成功后写入 `v4_eval_feedback` 并登记 `feedback` 链接；`summary` 自动返回 `tacticalFeedback`。
+  - `compare-rounds` 新增 `coverage_changed` 守卫：比较两轮 run link 的 `missingRecommendedTables + d6SuspectedMissing`，覆盖度变化时 `comparable:false`。
+  - [`tests/v5-f1-bridge.test.ts`](tests/v5-f1-bridge.test.ts)：新增反馈构建单测，并在 compare 用例中断言 `coverage_changed`。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过（exit code 0）。
+  - `node --test --test-isolation=none tests/v5-f1-bridge.test.ts`：**10/10 通过（0 fail）**。
+- **已知边界**：proxy 侧 `eval.*` 工具、`StatBoard` 状态机与跨轮服务端注入仍待下一批（会触及 `demo-ui/`，需按施工边界单独授权）。
+
+---
+
+## V5-F1（F1 proxy 侧）：eval-paths / eval-bridge / eval-alarms 接入层（已完成 ✅）
+
+- **完成时间**：2026-11-30 20:20
+- **核心改动（`demo-ui/proxy/`，按 V5 方案 §1 边界仅新增薄适配层）**：
+  - [`eval-paths.mjs`](../demo-ui/proxy/eval-paths.mjs)：与 eval 侧同算法的 `resolveF1CsvDir`（allowlist/realpath/嵌套 `EventExport_CSV`/歧义/上限）。
+  - [`eval-bridge.mjs`](../demo-ui/proxy/eval-bridge.mjs)：eval-service HTTP 客户端（2s 健康缓存、3s 超时、`X-Eval-Token`、ingest/job/summary/compare/archive/体系列表，失败返回结构化错误不抛出）。
+  - [`eval-alarms.mjs`](../demo-ui/proxy/eval-alarms.mjs)：独立 `eval_alarm` 通道（按 cardId 去重、按 runId 限流、jsonl 持久化、ack/action 状态）。
+  - [`server.mjs`](../demo-ui/proxy/server.mjs)：新增 `/api/eval/status`、`/api/eval/summary`、`/api/eval/systems`、`/api/eval/compare-rounds`、`/api/eval/ingest-run|batch`、`/api/eval/archive-scan`、`/api/eval/jobs/:id`；新增 `/api/eval-alarms`（POST/GET/ack/action）。
+  - `action=pause_simulation`：校验 `guardLeaseGate('simulation.stop', sessionId)` → `guardSlotOf` → `invokeBridge('simulation.stop')` → `guardOnStop`/`cancelRunWatcher` 写审计；非租约持有者 409，桥失败 502。
+  - 新增 [`eval-paths.test.mjs`](../demo-ui/proxy/eval-paths.test.mjs)、[`eval-alarms.test.mjs`](../demo-ui/proxy/eval-alarms.test.mjs)。
+- **实测验证（2026-11-30）**：
+  - `node --check`：`server.mjs` / `eval-bridge.mjs` / `eval-alarms.mjs` / `eval-paths.mjs` 全部通过。
+  - `node --test --test-isolation=none eval-paths.test.mjs eval-alarms.test.mjs`：**2/2 通过（0 fail）**。
+- **已知边界**：`run-watcher` 完局自动 ingest、`bs-listener` 实时推流、`eval.*` 工具、StatBoard 状态机与跨轮注入尚未接线（下一批）。
+
+---
+
+## V5-F1（F1 旁路）：完局自动 ingest 与 BS 帧 live_push（已完成 ✅）
+
+- **完成时间**：2026-11-30 20:40
+- **核心改动（`demo-ui/proxy/`）**：
+  - 新增 [`eval-ingest-hook.mjs`](../demo-ui/proxy/eval-ingest-hook.mjs)：终态 facts 取 `exportDirRef/csvDir` → `eval-paths` 解析 → `readManifest().evalBinding` 组装 taskContext → `ingestRun`；按 `taskId:roundId:runId` 去重，离线/无导出目录只跳过不阻塞。
+  - [`run-watcher.mjs`](../demo-ui/proxy/run-watcher.mjs)：从 `simulation.status` 提取 `export_dir_ref/csv_dir` 并入 facts；`recordTerminalFact` 后 fire-and-forget 调 `notifyEvalTerminal`。
+  - 新增 [`eval-live-push.mjs`](../demo-ui/proxy/eval-live-push.mjs)：按任务复用 live session；普通帧 `everyN` 抽样、事件卡帧必推、队列上限 32、满队丢普通帧；30s 心跳；失败丢批次不反压。
+  - [`eval-bridge.mjs`](../demo-ui/proxy/eval-bridge.mjs)：新增 live-session create/frames/heartbeat/finish 客户端（NDJSON）。
+  - [`bs-listener.mjs`](../demo-ui/proxy/bs-listener.mjs)：新增 `setBsEvalLiveSink` 只读旁路；`emitFrame` 把 `(taskId, record, cards)` 交给旁路，异常不打断监听主链。
+  - [`server.mjs`](../demo-ui/proxy/server.mjs)：启动时注册 `setBsEvalLiveSink(handleBsFrameForEval)`；默认 `F1_LIVE_PUSH_ENABLED` 未开启时为零开销。
+- **实测验证（2026-11-30）**：
+  - `node --check`：server / bs-listener / eval-live-push / eval-ingest-hook / eval-bridge 全部通过。
+  - `node --test --test-isolation=none bs-listener.test.mjs`：**14/14 通过**。
+  - `node --test --test-isolation=none run-watcher-recover.test.mjs`：**5/5 通过**。
+- **已知边界**：offline outbox 尚未落盘（当前只 warn 跳过）；`F1_LIVE_PUSH_ENABLED` 默认关闭，需在 M4 联调后开启。
+
+---
+
+## V5-F1（F1 前端/工具）：eval.* 工具、StatBoard 状态机与跨轮注入（已完成 ✅）
+
+- **完成时间**：2026-11-30 21:05
+- **核心改动（`demo-ui/`）**：
+  - [`tools.mjs`](../demo-ui/proxy/tools.mjs)：登记 6 个 `eval.*` 工具（全部 `mutating:false`/READ），新增 `EVAL_TOOL_STAGES` 分阶段白名单；③段物理禁用，②段仅 list/bind/draft，④段全部；续办白名单加入 `eval.get_summary/compare_rounds`。
+  - [`eval-bridge.mjs`](../demo-ui/proxy/eval-bridge.mjs)：新增 `draftEvalSystemNL`。
+  - [`server.mjs`](../demo-ui/proxy/server.mjs)：`executeToolInner` 接入 `eval.*` 执行（不进入 guard 租约）；`POST /api/conversations/rounds` 支持 `includeEvalFeedback`，由服务端拉取上一轮 `tacticalFeedback`，裁剪为 ≤8 条 / ≤4KB 写入新轮 `manifest.continuationContext`；①段系统提示以 fenced JSON + 数据参考声明注入。
+  - [`App.tsx`](../demo-ui/src/App.tsx)/[`conversation.ts`](../demo-ui/src/lib/conversation.ts)：新建轮次时确认是否带入上一轮反馈。
+  - 新增 [`useEvalSummary.ts`](../demo-ui/src/hooks/useEvalSummary.ts)：loading/evaluating/not_ready/offline/error 状态机，202 自动 2.5s 轮询，abort 清理。
+  - [`StatBoard.tsx`](../demo-ui/src/components/StatBoard.tsx)：live 模式移除静态假数据，渲染真实 KPI/维度/雷达/结论/体检徽章/深链；离线明确提示；保留 `live=false` 演示模式。
+  - [`StagePanel.tsx`](../demo-ui/src/components/StagePanel.tsx)：向 StatBoard 传入 taskId/roundId/proxyUrl。
+  - 新增 [`eval-tools.test.mjs`](../demo-ui/proxy/eval-tools.test.mjs)：工具注册、阶段门、续办白名单断言。
+- **实测验证（2026-11-30）**：
+  - `node --check`：server/tools/eval-bridge 通过。
+  - `node --test --test-isolation=none eval-tools.test.mjs`：**1/1 通过**。
+  - `node --test --test-isolation=none tools.test.mjs`：**21/21 通过**。
+  - `demo-ui` 未安装 `node_modules`，无法在沙箱内执行 `tsc -b` / Vite 构建；TS 改动待有依赖环境补验。
+- **已知边界**：`demo-ui` 未安装 `node_modules`，无法在沙箱内执行 `tsc -b`/Vite 构建，TS 改动仅经 esbuild 语法校验；offline outbox 仍待 M4。
+
+---
+
+## V5-F1 M4：offline outbox 与历史导出索引（已完成 ✅）
+
+- **完成时间**：2026-11-30 21:25
+- **核心改动（`demo-ui/proxy/`）**：
+  - 新增 [`eval-outbox.mjs`](../demo-ui/proxy/eval-outbox.mjs)：离线 ingest 按 `identityKey` 去重落盘 `eval-outbox.jsonl`；`replayEvalOutbox` 在健康恢复后重放，成功/409 出队、离线保持 pending。
+  - [`eval-ingest-hook.mjs`](../demo-ui/proxy/eval-ingest-hook.mjs)：离线或 `eval_service_offline` 时自动入 outbox。
+  - 新增 [`export-index.mjs`](../demo-ui/proxy/export-index.mjs)：只扫 `PANEL_DATA_ROOT/<task>/round-*/阶段0x`，从 tool-calls/events/messages 提取 `run_id`/`export_dir_ref`，可选经 `F1_EVENT_EXPORT_ROOT` 解析为 `csvDir`。
+  - [`server.mjs`](../demo-ui/proxy/server.mjs)：新增 `GET /api/f1/export-index`、`GET /api/eval/outbox`、`POST /api/eval/outbox/replay`。
+  - 新增 [`eval-outbox.test.mjs`](../demo-ui/proxy/eval-outbox.test.mjs)、[`export-index.test.mjs`](../demo-ui/proxy/export-index.test.mjs)。
+  - 新增 `recoverInterruptedJobs`：服务重启把未终态 `f1_ingest_jobs` 标记为 `failed/f1_job_interrupted`，避免永久 evaluating。
+  - `archive-scan` 真实执行用例：非 dryRun 建 job 并轮询到 done/degraded。
+  - 新增 [`eval-bridge-integration.test.mjs`](../demo-ui/proxy/eval-bridge-integration.test.mjs)：真实起 eval-service HTTP，验证 proxy `checkEvalHealth → ingestRun → getEvalJob → getEvalSummary` 契约闭环。
+  - 新增 [`eval-routes.test.mjs`](../demo-ui/proxy/eval-routes.test.mjs)：真实 proxy `createApp()` HTTP，验证 `/api/eval/status|summary`、`/api/eval-alarms` 创建/列表/ack、`/api/f1/export-index` 路由接线。
+  - 新增 [`tests/v5-f1-ui-e2e.test.ts`](tests/v5-f1-ui-e2e.test.ts)：本地 Edge + 真实 `demo-ui/dist` + 真实 proxy `createApp()` + mock eval-service；从任务概览进入监控，点④段，断言真实 StatBoard 摘要（KPI/维度/结论/深链）且无页面异常。
+  - `tests/v5-f1-bridge.test.ts` 增加 90 帧 compact-frame 9Hz 烟测（单请求 90 帧，<10s，无 429）。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过。
+  - `node --test --test-isolation=none tests/v5-f1-bridge.test.ts`：**11/11 通过**。
+  - `node --check server.mjs / export-index.mjs / eval-outbox.mjs / eval-ingest-hook.mjs`：通过。
+  - `node --test --test-isolation=none eval-outbox.test.mjs export-index.test.mjs`：**3/3 通过**（含 online replay 出队）。
+  - `node --test --test-isolation=none eval-bridge-integration.test.mjs`：**1/1 通过**。
+  - `node --test --test-isolation=none eval-routes.test.mjs`：**1/1 通过**。
+- **已知边界**：Playwright 浏览器端到端未执行（沙箱禁止 esbuild/browser spawn）；9Hz 压测未执行；`archive-scan` 真实归档目录联调待有数据环境补验。
+
+### 补充：全量构建与回归（2026-11-30 21:55）
+
+- 在 workspace 内 `npm --prefix demo-ui install --ignore-scripts --cache .artifacts/npm-cache` 安装 194 个依赖（未改锁文件）。
+- `demo-ui/node_modules/.bin/tsc -b`：**通过（exit 0）**。
+- `npm --prefix demo-ui run build`（TEMP 指向 workspace）：**通过**，1994 modules，`dist/index.html + assets` 正常产出。
+- `npm --prefix demo-ui run test:panel`：**222/222 通过**。
+- `npm --prefix eval-service test`（全量 172 项，含 V5 UI E2E）：**170/172 通过**；2 项失败为本机环境差异：
+  1. `python-worker.test.ts` 断言 Python `3.10.x`，本机为 `3.12.10`；
+  2. `v4-operators-mission-combat-cost.test.ts` 的 `DatetimeArray`/pandas dtype 兼容差异。
+- `node --test --test-isolation=none tests/v5-f1-ui-e2e.test.ts`：**1/1 通过**（本地 Edge 无头浏览器）。
+- 9Hz 烟测：90 个 compact frame 单请求处理耗时 ~0.37s，无背压（0.8MB 真实帧吞吐仍未压测）。
+- `docx`/浏览器 Playwright 端到端：仍未执行；`archive-scan` 真实归档目录联调待补。
+
+---
+
+## V5-F1 验收修复与收口闭环（已完成 ✅）
+
+- **完成时间**：2026-11-30 20:55
+- **修复与完善内容**：
+  1. **修复 E2E 测试 TypeScript 类型报错**：[`tests/v5-f1-ui-e2e.test.ts`](tests/v5-f1-ui-e2e.test.ts) 补齐 `AddressInfo` 窄化、数组/参数类型注解及代理动态导入类型注解，消除 9 处 `tsc --noEmit` 报错。
+  2. **评估中台 URL 深链定位与 F1-AI 归档同步**：
+     - [`src/ui/App.tsx`](src/ui/App.tsx) 与 [`src/ui/components/cockpit/UnifiedCockpitView.tsx`](src/ui/components/cockpit/UnifiedCockpitView.tsx)：解析 `window.location.search` 中的 `tab`、`runId`、`evalId`、`studyId`，支持从 F1-AI `StatBoard` 深链直达对应页签与评估档案。
+     - [`src/v5/v5-routes.ts`](src/v5/v5-routes.ts)、[`src/ui/api.ts`](src/ui/api.ts) 与 [`src/ui/components/DataExplorerView.tsx`](src/ui/components/DataExplorerView.tsx)：新增 `POST /api/v5/ingest/sync-from-f1`（从 `F1_PROXY_URL/api/f1/export-index` 拉取索引并执行幂等 `archiveScan`），并在「推演数据」工作台提供「同步 F1-AI 归档」按钮。
+  3. **`demo-ui` 独立 `eval_alarm` 告警横幅与暂停闭环**：新增 [`demo-ui/src/hooks/useEvalAlarms.ts`](../demo-ui/src/hooks/useEvalAlarms.ts) 与 [`demo-ui/src/components/EvalAlarmBanner.tsx`](../demo-ui/src/components/EvalAlarmBanner.tsx)，并在 [`demo-ui/src/pages/FullPage.tsx`](../demo-ui/src/pages/FullPage.tsx) 挂载，支持轮询未确认 Q-109 告警、跳转实时研判深链、「继续观察」以及校验租约后的「确认暂停推演」。
+  4. **④段 `stats_done` 自动批跑 Study 钩子**：[`demo-ui/proxy/stats.mjs`](../demo-ui/proxy/stats.mjs) 在 `registerDetachedStatsJob` 记录规范化 `producedPaths`；[`demo-ui/proxy/eval-ingest-hook.mjs`](../demo-ui/proxy/eval-ingest-hook.mjs) 新增 `notifyEvalBatchDone` 并在 [`demo-ui/proxy/server.mjs`](../demo-ui/proxy/server.mjs) 的 `stats_done` 续办入口自动触发 `ingestBatch`。
+- **实测验证（2026-11-30）**：
+  - `npm --prefix eval-service run typecheck`：通过（0 errors）。
+  - `npm --prefix eval-service run build:ui`：通过（`2841 modules transformed`）。
+  - `npm --prefix demo-ui run build`（`tsc -b && vite build`）：通过（`1996 modules transformed`）。
+  - `node --test --test-isolation=none eval-service/tests/v5-f1-bridge.test.ts`：**12/12 通过**。
+  - `npx --prefix eval-service tsx --test eval-service/tests/v5-f1-ui-e2e.test.ts`：**1/1 通过**。
+  - `node --test demo-ui/proxy/eval-*.test.mjs demo-ui/proxy/tools.test.mjs demo-ui/proxy/bs-listener.test.mjs`：**42/42 通过**。

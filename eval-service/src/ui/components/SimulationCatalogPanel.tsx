@@ -905,8 +905,8 @@ export function SimulationCatalogPanel({ catalog, operators }: SimulationCatalog
             <thead className="text-slate-400 border-b border-slate-800">
               <tr>
                 <th scope="col" className="px-2.5 py-2 font-medium">ID / 表名</th>
-                <th scope="col" className="px-2.5 py-2 font-medium">实现状态</th>
-                <th scope="col" className="px-2.5 py-2 font-medium">字段数 / DB 列数</th>
+                <th scope="col" className="px-2.5 py-2 font-medium whitespace-nowrap">实现状态</th>
+                <th scope="col" className="px-2.5 py-2 font-medium whitespace-nowrap min-w-[100px]">字段数 / DB 列数</th>
                 <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col">门控与分边键</th>
                 <th scope="col" className="px-2.5 py-2 font-medium hide-narrow-col">关联算子</th>
                 <th scope="col" className="px-2.5 py-2 font-medium text-right">结构</th>
@@ -935,14 +935,14 @@ export function SimulationCatalogPanel({ catalog, operators }: SimulationCatalog
                         {sm.label}
                       </span>
                     </td>
-                    <td className="px-2.5 py-2 align-top font-mono text-slate-300">
+                    <td className="px-2.5 py-2 align-top font-mono text-slate-300 whitespace-nowrap">
                       <div>{ev.fields?.length ?? 0} 业务字段</div>
                       <div className="text-[11px] text-slate-500">
                         {ev.db_table ? `DB ${ev.db_cols_count ?? '—'} 列` : '无独立 DB 表'}
                       </div>
                     </td>
                     <td className="px-2.5 py-2 align-top hide-narrow-col text-[11px] text-slate-400">
-                      <div className="font-mono break-all text-slate-300">{ev.gating ?? '—'}</div>
+                      <div className="font-mono break-words text-slate-300">{ev.gating ?? '—'}</div>
                       {ev.side_split_key && (
                         <div className="text-slate-500">分边键：{ev.side_split_key}</div>
                       )}
@@ -953,13 +953,14 @@ export function SimulationCatalogPanel({ catalog, operators }: SimulationCatalog
                           {ops.map((o) => (
                             <span
                               key={o.id}
+                              title={o.name ? `${o.name} (${o.id})` : o.id}
                               className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
                                 o.layer === 'fact'
                                   ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                                   : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
                               }`}
                             >
-                              {o.id}
+                              {o.name ? `${o.name} (${o.id})` : o.id}
                             </span>
                           ))}
                         </div>
@@ -1054,7 +1055,7 @@ export function SimulationCatalogPanel({ catalog, operators }: SimulationCatalog
       {/* 6. 折叠扩展区：7 大输出通道、8 条跨表 Join 图谱、D1-D9 实证偏差 */}
       <section className="source-accordion space-y-2" aria-labelledby="catalog-ext-heading">
         <h3 id="catalog-ext-heading" className="text-xs font-semibold text-slate-300">
-          引擎全通道全景、跨表 Join 图谱与 D1–D9 实证偏差规范
+          输出通道、跨表关联与 D1–D9 偏差规范
         </h3>
 
         {/* 7 大通道 + Bridge/TCP/DIS */}

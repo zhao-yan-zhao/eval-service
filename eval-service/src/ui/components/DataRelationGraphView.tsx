@@ -21,7 +21,9 @@ import {
   Layers,
   Sparkles,
   Link2,
-  X
+  X,
+  LayoutGrid,
+  Crosshair
 } from 'lucide-react';
 import type { F1OutputCatalog, V4OperatorItem } from '../api.ts';
 
@@ -597,10 +599,10 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="搜索表或字段 (如 WeaponID)..."
+              placeholder="搜索表或字段…"
               value={searchKey}
               onChange={(e) => setSearchKey(e.target.value)}
-              className="w-36 sm:w-44 pl-8 pr-7 py-1 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              className="w-40 sm:w-48 pl-8 pr-7 py-1 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
             />
             {searchKey && (
               <button
@@ -620,21 +622,23 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
               title="按作战业务流排列：兵力 -> 探测 -> 打击 -> 战损 -> 后勤"
             >
               <Layers className="w-3 h-3 text-cyan-400" />
-              <span className="hidden xl:inline">业务泳道</span>
+              <span className="hidden md:inline">业务泳道</span>
             </button>
             <button
               onClick={applyCompactLayout}
-              className="px-2 py-1 text-[11px] text-slate-300 hover:text-white rounded hover:bg-slate-800 transition"
+              className="px-2 py-1 text-[11px] text-slate-300 hover:text-white rounded hover:bg-slate-800 transition flex items-center gap-1"
               title="矩阵网格紧凑排列"
             >
-              <span className="hidden xl:inline">矩阵网格</span>
+              <LayoutGrid className="w-3 h-3 text-slate-300" />
+              <span className="hidden md:inline">矩阵网格</span>
             </button>
             <button
               onClick={applyCoreFocusLayout}
-              className="px-2 py-1 text-[11px] text-amber-300 hover:text-amber-200 rounded hover:bg-slate-800 transition"
+              className="px-2 py-1 text-[11px] text-amber-300 hover:text-amber-200 rounded hover:bg-slate-800 transition flex items-center gap-1"
               title="聚焦核心 8 张骨干表"
             >
-              <span className="hidden xl:inline">核心聚焦</span>
+              <Crosshair className="w-3 h-3 text-amber-300" />
+              <span className="hidden md:inline">核心聚焦</span>
             </button>
             <span className="h-3 w-px bg-slate-800 mx-1" />
             <button
@@ -1065,12 +1069,12 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
 
         {/* 右侧可折叠抽屉：代码即时生成器与关系分析 */}
         {isDrawerOpen && (
-          <div className="w-96 border-l border-slate-800 bg-[#0d121c] flex flex-col z-20 shadow-2xl transition-all duration-200">
+          <div className="w-80 xl:w-96 min-w-0 shrink-0 border-l border-slate-800 bg-[#0d121c] flex flex-col z-20 shadow-2xl transition-all duration-200">
             {/* 抽屉头部 */}
             <div className="p-3.5 border-b border-slate-800 flex items-center justify-between bg-[#111722]">
               <div className="flex items-center gap-2">
                 <Code2 className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-xs font-bold text-slate-200">跨表关联与代码生成器</h3>
+                <h3 className="text-xs font-bold text-slate-200">跨表关联与代码生成</h3>
               </div>
               <button
                 onClick={() => setIsDrawerOpen(false)}
@@ -1092,14 +1096,14 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
                   </div>
                   {selectedLink && (
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono">
-                      {selectedLink.relationType} 契约
+                      {selectedLink.relationType} 关联说明
                     </span>
                   )}
                 </div>
 
-                <div className="text-xs text-slate-200 font-mono bg-slate-950 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
+                <div className="text-xs text-slate-200 font-mono bg-slate-950 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between min-w-0">
                   {selectedLink ? (
-                    <div className="flex items-center gap-1.5 truncate">
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 break-all min-w-0">
                       <span className="text-rose-300 font-semibold">{selectedLink.fromTable}</span>
                       <span className="text-slate-500">.</span>
                       <span className="text-cyan-300">{selectedLink.fromField}</span>
@@ -1126,16 +1130,18 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
 
                 {/* 快速定位源表/目标表 */}
                 {selectedLink && (
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-1 min-w-0">
                     <button
                       onClick={() => focusOnTable(selectedLink.fromTable)}
-                      className="flex-1 py-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition"
+                      title={`聚焦源表: ${selectedLink.fromTable}`}
+                      className="flex-1 min-w-0 truncate px-2 py-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition"
                     >
                       聚焦源表: {selectedLink.fromTable}
                     </button>
                     <button
                       onClick={() => focusOnTable(selectedLink.toTable)}
-                      className="flex-1 py-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition"
+                      title={`聚焦目标: ${selectedLink.toTable}`}
+                      className="flex-1 min-w-0 truncate px-2 py-1 text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-700 transition"
                     >
                       聚焦目标: {selectedLink.toTable}
                     </button>
@@ -1151,7 +1157,7 @@ print(f"关联对齐样本行数: {len(merged_df)} 行")`;
                       [
                         { id: 'sql', label: 'DuckDB / SQL' },
                         { id: 'python', label: 'Python (Pandas)' },
-                        { id: 'spec', label: '契约 JSON' }
+                        { id: 'spec', label: '结构 JSON' }
                       ] as const
                     ).map((t) => (
                       <button

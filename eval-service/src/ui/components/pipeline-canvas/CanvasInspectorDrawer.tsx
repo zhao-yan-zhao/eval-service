@@ -515,7 +515,7 @@ export function CanvasInspectorDrawer({
         maxWidth: isMaximized ? '100vw' : 'calc(100vw - 1rem)',
       }}
       className={`flex h-full flex-col border-l border-slate-800 bg-[#0d1424] text-xs text-slate-200 shadow-2xl z-30 transition-all ${
-        isMaximized ? 'fixed inset-0 z-50' : 'absolute lg:relative inset-y-0 right-0'
+        isMaximized ? 'fixed inset-0 z-50' : 'absolute md:relative inset-y-0 right-0'
       }`}
     >
       {/* ─── 抽屉左侧拖拽拉伸把手 (Drag-to-Resize Handle) ─── */}
@@ -1067,7 +1067,7 @@ export function CanvasInspectorDrawer({
                   <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto p-1 rounded-md bg-slate-950/60 border border-slate-800">
                     {selectedColumns.length === 0 ? (
                       <span className="text-[11px] text-rose-400 italic">
-                        ⚠️ 尚未勾选任何输入字段，下游算法节点将无法提取特征数据！
+                        尚未勾选输入字段，下游节点无法提取特征数据
                       </span>
                     ) : (
                       selectedColumns.map((colName) => (
@@ -1873,7 +1873,7 @@ export function CanvasInspectorDrawer({
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-200">
                     <Database className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>上游数据流接入与字段消费透视 (Data Inflow & Consumption)</span>
+                    <span>上游数据接入与字段使用 (Data Inflow & Consumption)</span>
                   </div>
                   <span className="text-[10px] text-cyan-400 font-mono">
                     已连入 {incomingNodes.length} 张上游规范表
@@ -1883,7 +1883,7 @@ export function CanvasInspectorDrawer({
                 {/* 上游来源表清单 */}
                 {incomingNodes.length > 0 ? (
                   <div className="space-y-1.5">
-                    <div className="text-[10px] text-slate-400">上游输入节点与契约清单：</div>
+                    <div className="text-[10px] text-slate-400">上游输入节点与字段清单：</div>
                     <div className="grid grid-cols-1 gap-1.5 max-h-36 overflow-y-auto pr-1">
                       {incomingNodes.map((inNode) => {
                         const tbl = inNode.config?.csvTable || inNode.title;
@@ -1919,7 +1919,7 @@ export function CanvasInspectorDrawer({
                   </div>
                 ) : (
                   <div className="text-[11px] text-slate-400 italic py-1">
-                    当前未连入上游节点，正在使用全局样例数据集。连接上游数据输入节点后将自动透传可用字段。
+                    未连接上游节点，当前使用样例数据集；连接后将自动同步可用字段。
                   </div>
                 )}
 
@@ -2392,7 +2392,7 @@ export function CanvasInspectorDrawer({
                             : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                         }`}
                       >
-                        {spatialTestResult.inside ? '✓ 位于几何多边形内 (In Corridor)' : '✕ 偏离多边形外部 (Out of Bounds)'}
+                        {spatialTestResult.inside ? '位于多边形内' : '超出多边形范围'}
                       </span>
                       <div className="text-right">
                         <div className="text-violet-300 font-bold">

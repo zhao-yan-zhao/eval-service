@@ -379,6 +379,8 @@ export interface StudyRunNodeValue {
   nodeType: 'root' | 'domain' | 'effect' | 'metric';
   depth: number;
   parentId?: string;
+  weight?: number | null;
+  isObjectiveMetric?: boolean;
   score: number | null;
   rawValue?: number | null;
   unit?: string;
@@ -440,6 +442,8 @@ export interface StudyDiffMatrixRow {
   nodeType: 'root' | 'domain' | 'effect' | 'metric';
   depth: number;
   parentId?: string;
+  weight?: number | null;
+  isObjectiveMetric?: boolean;
   unit?: string;
   cells: Record<string, StudyDiffMatrixCell>;
 }
@@ -464,6 +468,15 @@ export interface StudyComparisonOutput {
   paretoAxes: Array<{ nodeId: string; label: string }>;
   paretoValuesByCase: Record<string, Record<string, number>>;
   markdownReport: string;
+}
+
+function extractNodeComparableValue(nd: StudyRunNodeValue | undefined): number | null {
+  if (!nd) return null;
+  if (typeof nd.score === 'number' && Number.isFinite(nd.score)) return nd.score;
+  if (nd.nodeType === 'metric' && typeof nd.rawValue === 'number' && Number.isFinite(nd.rawValue)) {
+    return nd.rawValue;
+  }
+  return null;
 }
 
 export function buildStudyComparison(params: {
@@ -534,7 +547,7 @@ export function buildStudyComparison(params: {
           __overall__: r.overallScore,
         };
         for (const nd of r.nodes) {
-          nodeScores[nd.nodeId] = nd.score;
+          nodeScores[nd.nodeId] = extractNodeComparableValue(nd);
         }
         return {
           runId: r.runId,
@@ -554,13 +567,24 @@ export function buildStudyComparison(params: {
   // Collect node catalog preserving hierarchy order
   const nodeCatalog = new Map<
     string,
-    { nodeId: string; label: string; nodeType: StudyRunNodeValue['nodeType']; depth: number; parentId?: string; unit?: string }
+    {
+      nodeId: string;
+      label: string;
+      nodeType: StudyRunNodeValue['nodeType'];
+      depth: number;
+      parentId?: string;
+      weight?: number | null;
+      isObjectiveMetric?: boolean;
+      unit?: string;
+    }
   >();
   nodeCatalog.set('__overall__', {
     nodeId: '__overall__',
     label: '体系综合效能得分',
     nodeType: 'root',
     depth: 0,
+    weight: 1,
+    isObjectiveMetric: false,
     unit: '分',
   });
   for (const r of runEvals) {
@@ -572,6 +596,8 @@ export function buildStudyComparison(params: {
           nodeType: nd.nodeType,
           depth: nd.depth,
           parentId: nd.parentId,
+          weight: nd.weight ?? null,
+          isObjectiveMetric: nd.isObjectiveMetric ?? nd.nodeType === 'metric',
           unit: nd.unit,
         });
       }
@@ -584,7 +610,7 @@ export function buildStudyComparison(params: {
       .map((r) =>
         meta.nodeId === '__overall__'
           ? r.overallScore
-          : (r.nodes.find((n) => n.nodeId === meta.nodeId)?.score ?? null),
+          : extractNodeComparableValue(r.nodes.find((n) => n.nodeId === meta.nodeId)),
       )
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
     const baseStats = computeDescriptiveStats(baseValues);
@@ -597,7 +623,7 @@ export function buildStudyComparison(params: {
         .map((r) =>
           meta.nodeId === '__overall__'
             ? r.overallScore
-            : (r.nodes.find((n) => n.nodeId === meta.nodeId)?.score ?? null),
+            : extractNodeComparableValue(r.nodes.find((n) => n.nodeId === meta.nodeId)),
         )
         .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
       const stats = computeDescriptiveStats(vals);
@@ -625,6 +651,8 @@ export function buildStudyComparison(params: {
       nodeType: meta.nodeType,
       depth: meta.depth,
       parentId: meta.parentId,
+      weight: meta.weight ?? null,
+      isObjectiveMetric: meta.isObjectiveMetric ?? meta.nodeType === 'metric',
       unit: meta.unit,
       cells,
     });

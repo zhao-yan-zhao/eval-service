@@ -226,7 +226,7 @@ export function OperatorInlineEditor({
         <div className="min-w-0">
           <h3 id={headingId} className="flex items-center gap-2 text-sm font-semibold text-white">
             <SlidersHorizontal className="h-4 w-4 text-cyan-400 shrink-0" />
-            <span>{isCustom ? '编辑自定义 V4 算子配置' : '覆写内置 V4 算子口径、底表契约与参数端口'}</span>
+            <span>{isCustom ? '编辑自定义算子配置' : '修改内置算子口径、输入字段与参数'}</span>
             <span className="rounded bg-cyan-500/15 border border-cyan-400/30 px-2 py-0.5 font-mono text-[11px] font-normal text-cyan-200">
               {operator.id}
             </span>
@@ -238,7 +238,7 @@ export function OperatorInlineEditor({
               type="button"
               onClick={() => onOpenPipeline(operator)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-600/25 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-600/40 hover:text-white transition shadow-sm"
-              title="在画布工坊中打开此算子的完整算法流水线编排"
+              title="在画布编辑器中打开此算子的完整流水线编排"
             >
               <Workflow className="h-3.5 w-3.5 text-cyan-300" />
               <span>打开画布算法编排</span>
@@ -333,7 +333,7 @@ export function OperatorInlineEditor({
             <span className="text-slate-400 block mb-1">物理口径说明</span>
             <textarea
               aria-label="编辑算子说明"
-              rows={2}
+              rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="w-full rounded-lg border border-white/15 bg-slate-900 px-2.5 py-1.5 text-slate-100"

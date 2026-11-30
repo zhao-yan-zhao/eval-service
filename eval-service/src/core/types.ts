@@ -794,6 +794,7 @@ export interface EvalSummaryV2 {
     dimensions: string[];
     scores: number[];
     benchmark: number[];
+    benchmarkSource?: 'system_baseline' | 'previous_round' | 'none';
   };
   conclusionTitle: string;
   conclusion: string;
@@ -1317,6 +1318,8 @@ export interface EvaluationSystemDag {
   terminalEffectNodeId: string;
   /** 全局方案级默认参数（如 targetSide、enemySide、WRA 规则等） */
   globalParams?: Record<string, unknown>;
+  /** V5：体系基线分（按效果节点 ID），用于雷达 benchmark；缺失则不伪造 */
+  baselineScores?: Record<string, number>;
 }
 
 /** 三库效果 DAG 单节点评估结果 */

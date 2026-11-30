@@ -116,7 +116,7 @@ export const INITIAL_ALGORITHMS: RegisteredAlgorithm[] = [
     seq: 4,
     name: '二维表输出',
     category: '二维表输出',
-    engine: '结构化二维事实表输出契约',
+    engine: '结构化二维事实表输出格式',
     badgeBg: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
     description: '流水线末端节点。输出结构化二维事实表，供指标计算图引用与聚合。',
     iconName: 'Target',
@@ -374,14 +374,14 @@ export function OperatorLibraryView({
       return;
     }
     const confirmed = window.confirm(
-      `确定要彻底删除自定义 V4 算子 [${op.name} (${op.id})] 吗？\n删除后该算子的算法流水线将被移除，请确保未被二库指标图引用。`,
+      `确定要删除自定义算子 [${op.name} (${op.id})] 吗？\n删除后将同时移除该算子的流水线，请先确认未被指标图引用。`,
     );
     if (!confirmed) return;
 
     try {
       const res = await evalApi.deleteV4Operator(op.id);
       if (res?.deleted) {
-        alert(`已成功删除算子 [${op.name}]！`);
+        alert(`已删除算子 [${op.name}]`);
         await onRefresh();
       } else {
         alert('删除操作未成功执行，请检查网络或状态');
@@ -412,9 +412,9 @@ export function OperatorLibraryView({
   }, [detailOp]);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100">
+    <div className="flex flex-1 min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[#30363d] bg-[#0d1117] p-3 text-slate-100">
       {viewMode === 'canvas' ? (
-        <div className="w-full">
+        <div className="flex flex-1 min-h-0 w-full flex-col">
           <PipelineCanvasStudio
             key={selectedCanvasOp?.id ?? 'canvas_all'}
             isOpen={true}
@@ -423,6 +423,7 @@ export function OperatorLibraryView({
             runs={runs}
             selectedRunId={selectedRunId}
             onSelectRunId={onSelectRun}
+            catalog={catalog}
             onClose={() => setViewMode('list')}
             onSaved={async () => {
               await onRefresh();
@@ -431,7 +432,7 @@ export function OperatorLibraryView({
         </div>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-xs font-semibold text-cyan-300">
                 <Cpu className="h-3.5 w-3.5" />
@@ -573,11 +574,11 @@ export function OperatorLibraryView({
           </div>
 
           {operators.length > 0 && !selectedRunId && !coldStartBannerDismissed && (
-            <div className="flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-blue-950/30 px-3.5 py-2 text-xs text-cyan-200">
+            <div className="shrink-0 flex items-center justify-between gap-3 rounded-lg border border-cyan-500/35 bg-gradient-to-r from-cyan-950/40 via-[#161b22] to-blue-950/30 px-3.5 py-2 text-xs text-cyan-200">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 shrink-0 text-cyan-400" />
                 <span>
-                  一库 V4 算子库已就绪（共 {operators.length} 个算子）。点击任意算子进入画布编排，或在右上角选择推演场次进行实时二维表试算。
+                  共 {operators.length} 个算子，点击任意算子可进入画布编排，或在右上角选择推演场次试运行。
                 </span>
               </div>
               <button
@@ -595,24 +596,24 @@ export function OperatorLibraryView({
             id="op-panel-catalog"
             role="tabpanel"
             aria-labelledby="tab-operators"
-            className="overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22]"
+            className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl border border-[#30363d] bg-[#161b22]"
           >
             <div
               ref={listScrollRef}
               onScroll={(e) => {
                 savedListScrollTopRef.current = e.currentTarget.scrollTop;
               }}
-              className="max-h-[calc(100dvh-200px)] min-h-[380px] overflow-auto"
+              className="flex-1 min-h-0 overflow-auto"
             >
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="sticky top-0 z-10 border-b border-[#30363d] bg-[#161b22] text-[11px] font-medium text-slate-400">
+                <thead className="sticky top-0 z-20 border-b border-[#30363d] bg-[#161b22] text-[11px] font-medium text-slate-400">
                   <tr>
-                    <th className="px-3.5 py-2.5 w-12 text-center whitespace-nowrap font-medium">序号</th>
-                    <th className="px-3.5 py-2.5 whitespace-nowrap font-medium">算子名称与标识</th>
-                    <th className="px-3.5 py-2.5 whitespace-nowrap font-medium">层级 / 领域</th>
-                    <th className="px-3.5 py-2.5 whitespace-nowrap font-medium">实现方式</th>
-                    <th className="px-3.5 py-2.5 font-medium">算法说明</th>
-                    <th className="px-3.5 py-2.5 whitespace-nowrap font-medium">
+                    <th className="px-2.5 py-2.5 w-11 text-center whitespace-nowrap font-medium">序号</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap font-medium">算子名称与标识</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap font-medium">层级 / 领域</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap font-medium">实现方式</th>
+                    <th className="px-2.5 py-2.5 font-medium">算法说明</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap font-medium">
                       <button
                         type="button"
                         onClick={() => toggleSort('layer')}
@@ -622,7 +623,7 @@ export function OperatorLibraryView({
                         <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3.5 py-2.5 text-right whitespace-nowrap font-medium">操作</th>
+                    <th className="sticky right-0 z-20 bg-[#161b22] px-3 py-2.5 text-right whitespace-nowrap font-medium shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)]">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#30363d]/70 font-sans">
@@ -677,16 +678,16 @@ export function OperatorLibraryView({
                             isLastVisited ? 'bg-cyan-500/10 hover:bg-cyan-500/15' : 'hover:bg-[#1b2230]'
                           }`}
                         >
-                          <td className="px-3.5 py-2.5 text-center font-mono text-slate-500 text-[11px] align-middle">
+                          <td className="px-2.5 py-2.5 text-center font-mono text-slate-500 text-[11px] align-middle">
                             {idx + 1}
                           </td>
-                          <td className="px-3.5 py-2.5 align-middle">
+                          <td className="px-2.5 py-2.5 align-middle">
                             <div className="flex items-center gap-1.5">
                               <span className="font-semibold text-xs text-slate-100 group-hover:text-cyan-200 transition">
                                 {op.name}
                               </span>
                               <span
-                                className={`rounded px-1.5 py-0 text-[9px] font-semibold border ${
+                                className={`rounded px-1.5 py-0 text-[9px] font-semibold border whitespace-nowrap ${
                                   op.layer === 'fact'
                                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                                     : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
@@ -697,7 +698,7 @@ export function OperatorLibraryView({
                             </div>
                             <div className="font-mono text-[11px] text-slate-400 mt-0.5">{op.id}</div>
                           </td>
-                          <td className="px-3.5 py-2.5 align-middle whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
                               <span className="rounded border border-cyan-500/35 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-200">
                                 {op.militaryLevel}
@@ -707,23 +708,25 @@ export function OperatorLibraryView({
                               </span>
                             </div>
                           </td>
-                          <td className="px-3.5 py-2.5 align-middle whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 align-middle whitespace-nowrap">
                             <span className={`inline-block rounded border px-2 py-0.5 text-[10px] font-medium ${pCat.badgeBg}`}>
                               {pCat.label}
                             </span>
                           </td>
-                          <td className="px-3.5 py-2.5 text-slate-400 text-xs max-w-sm align-middle">
+                          <td className="px-2.5 py-2.5 text-slate-400 text-xs max-w-[200px] xl:max-w-sm align-middle">
                             <div className="line-clamp-2 leading-relaxed">{op.description}</div>
                           </td>
-                          <td className="px-3.5 py-2.5 whitespace-nowrap align-middle">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap align-middle">
                             <span
                               className="inline-block rounded border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400"
                               title={`必需底表: ${(op.requiredTables ?? []).join(', ') || '通用'}`}
                             >
-                              V4 实证就绪
+                              数据就绪
                             </span>
                           </td>
-                          <td className="px-3.5 py-2.5 text-right whitespace-nowrap align-middle">
+                          <td className={`sticky right-0 z-10 px-3 py-2.5 text-right whitespace-nowrap align-middle shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.65)] ${
+                            isLastVisited ? 'bg-[#14232d]' : 'bg-[#161b22] group-hover:bg-[#1b2230]'
+                          }`}>
                             <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"

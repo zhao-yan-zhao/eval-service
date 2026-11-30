@@ -384,8 +384,8 @@ export interface VisibleSubgraphResult {
 
 /**
  * 子图折叠过滤：
- * 当节点 collapsed=true 时，隐去其专属子节点（parentGroupNodeId、同 groupId 成员、以及被该节点完全支配的下游后继），
- * 保留安全跨分支可见节点，并为折叠节点输出折叠计数与虚拟摘要桥接边。
+ * 当节点 collapsed=true 时，隐去其专属上游子节点（parentGroupNodeId、同 groupId 成员、以及仅向该节点或其子图输出的独占上游前驱），
+ * 保留被其他可见分支共享的跨分支节点，并为折叠节点输出折叠计数与虚拟摘要桥接边。
  */
 export function computeVisibleDagSubgraph(
   nodes: DagCanvasNode[],
@@ -412,7 +412,8 @@ export function computeVisibleDagSubgraph(
   const collapsedCountByNodeId = new Map<string, number>();
   const collapsedAnchorByHiddenId = new Map<string, string>();
 
-  for (const anchorId of order) {
+  // 按逆拓扑序（从下游汇合点到上游源节点）处理折叠，确保外层折叠可完整收纳内层子图
+  for (const anchorId of [...order].reverse()) {
     if (hiddenNodeIds.has(anchorId)) continue;
     const anchor = nodeMap.get(anchorId);
     if (!anchor?.collapsed) continue;
@@ -432,23 +433,23 @@ export function computeVisibleDagSubgraph(
       }
     }
 
-    // 2. 拓扑下游独占支配传播（仅当下游节点所有入边均来自折叠子图时才隐藏，不误伤外部交叉分支）
+    // 2. 拓扑上游独占支配传播（仅当上游节点所有出边均指向折叠子图时才隐藏，不误伤外部交叉分支）
     let idx = 0;
     while (idx < bfsQueue.length) {
       const cur = bfsQueue[idx++];
-      for (const nextId of outgoingMap.get(cur) ?? []) {
-        if (nextId === anchorId || hiddenNodeIds.has(nextId) || localHidden.has(nextId)) {
+      for (const prevId of incomingMap.get(cur) ?? []) {
+        if (prevId === anchorId || hiddenNodeIds.has(prevId) || localHidden.has(prevId)) {
           continue;
         }
-        const preds = incomingMap.get(nextId) ?? [];
-        const allPredsFolded =
-          preds.length > 0 &&
-          preds.every(
-            (p) => p === anchorId || localHidden.has(p) || hiddenNodeIds.has(p),
+        const succs = outgoingMap.get(prevId) ?? [];
+        const allSuccsFolded =
+          succs.length > 0 &&
+          succs.every(
+            (s) => s === anchorId || localHidden.has(s) || hiddenNodeIds.has(s),
           );
-        if (allPredsFolded) {
-          localHidden.add(nextId);
-          bfsQueue.push(nextId);
+        if (allSuccsFolded) {
+          localHidden.add(prevId);
+          bfsQueue.push(prevId);
         }
       }
     }
@@ -467,22 +468,22 @@ export function computeVisibleDagSubgraph(
     (e) => !hiddenNodeIds.has(e.sourceNodeId) && !hiddenNodeIds.has(e.targetNodeId),
   );
 
-  // 为折叠子图内部通向外部可见节点的跨界边建立只读虚拟桥接连线
+  // 为外部可见节点通向折叠子图内部的跨界边建立只读虚拟桥接连线
   const virtualPairs = new Set<string>();
   for (const e of realEdges) {
-    if (hiddenNodeIds.has(e.sourceNodeId) && !hiddenNodeIds.has(e.targetNodeId)) {
-      const anchorId = collapsedAnchorByHiddenId.get(e.sourceNodeId);
-      if (anchorId && anchorId !== e.targetNodeId) {
-        const pairKey = `${anchorId}->${e.targetNodeId}`;
+    if (!hiddenNodeIds.has(e.sourceNodeId) && hiddenNodeIds.has(e.targetNodeId)) {
+      const anchorId = collapsedAnchorByHiddenId.get(e.targetNodeId);
+      if (anchorId && anchorId !== e.sourceNodeId) {
+        const pairKey = `${e.sourceNodeId}->${anchorId}`;
         const hasRealEdge = visibleEdges.some(
-          (ve) => ve.sourceNodeId === anchorId && ve.targetNodeId === e.targetNodeId,
+          (ve) => ve.sourceNodeId === e.sourceNodeId && ve.targetNodeId === anchorId,
         );
         if (!hasRealEdge && !virtualPairs.has(pairKey)) {
           virtualPairs.add(pairKey);
           visibleEdges.push({
-            id: `__collapsed_bridge_${anchorId}_${e.targetNodeId}`,
-            sourceNodeId: anchorId,
-            targetNodeId: e.targetNodeId,
+            id: `__collapsed_bridge_${e.sourceNodeId}_${anchorId}`,
+            sourceNodeId: e.sourceNodeId,
+            targetNodeId: anchorId,
             graphKind: e.graphKind,
             status: e.status,
             isVirtualCollapsed: true,

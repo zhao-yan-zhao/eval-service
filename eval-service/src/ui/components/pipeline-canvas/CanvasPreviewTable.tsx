@@ -110,7 +110,7 @@ export function CanvasPreviewTable({
               ) : (
                 <span
                   className="rounded bg-slate-800/80 border border-slate-700/80 px-1.5 py-0.5 text-slate-400 text-[10px]"
-                  title="当前采用规范预设样本作为底座"
+                  title="当前使用预设样本"
                 >
                   预设样本
                 </span>
@@ -205,7 +205,7 @@ export function CanvasPreviewTable({
           {rows.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-slate-500 space-y-2 py-8">
               <Database className="h-8 w-8 text-slate-700" />
-              <p>暂无输出数据切片。请确保上游节点已连接并配置，或点击顶部 [▶ 全链路试运行] 触发数据流推演。</p>
+              <p>暂无输出数据，请检查上游连接并点击顶部「全链路试运行」。</p>
             </div>
           ) : previewMode === 'pivot' ? (
             <div className="p-3">

@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   discoverCsvDirectoryRuns,
   locateCsvDirectory,
@@ -15,6 +18,19 @@ export const DEFAULT_SIMULATIONS_DIR = path.join(EVAL_SERVICE_ROOT, 'data', 'sim
 export function ensureSimulationsDir(): string {
   fs.mkdirSync(DEFAULT_SIMULATIONS_DIR, { recursive: true });
   return DEFAULT_SIMULATIONS_DIR;
+}
+
+/**
+ * 判断路径是否位于系统临时目录下（测试残留或临时仿真导出目录）
+ */
+export function isEphemeralTempPath(rawPath: string): boolean {
+  const norm = rawPath.trim().replace(/\\/g, '/').toLowerCase();
+  if (!norm) return false;
+  const osTmp = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  if (osTmp && (norm === osTmp || norm.startsWith(`${osTmp}/`))) {
+    return true;
+  }
+  return norm.includes('/appdata/local/temp/') || norm.includes('/temp/f1-mc-active-');
 }
 
 /**
@@ -271,10 +287,337 @@ export function probeSimulationPath(inputPath: string, sourceId?: string): DataS
   return { accessible: false, path: rawTrimmed, resolvedPath: cleanPath, error: '不支持的文件类型（仅支持目录或 .jsonl 文件）' };
 }
 
+const execFileAsync = promisify(execFile);
+
+export interface PickPathResult {
+  cancelled: boolean;
+  path?: string;
+  probe?: DataSourceProbeResult;
+}
+
+export interface DiscoveredDataSourceCandidate {
+  path: string;
+  portablePath: string;
+  kind: 'csv_dir' | 'jsonl_file';
+  scenarioName?: string;
+  fileCount?: number;
+  totalSizeBytes?: number;
+  isMonteCarlo?: boolean;
+  detectedRunCount?: number;
+  alreadyRegistered: boolean;
+}
+
+/**
+ * 弹出系统原生文件夹/文件选择框，选中后自动执行路径探测
+ */
+export async function pickLocalSimulationPath(options?: {
+  mode?: 'directory' | 'file';
+  initialDir?: string;
+}): Promise<PickPathResult> {
+  const mode = options?.mode === 'file' ? 'file' : 'directory';
+  const rawInitial = options?.initialDir?.trim();
+  const resolvedInitial = rawInitial ? resolvePhysicalPath(rawInitial) : '';
+  const safeInitialDir =
+    resolvedInitial && fs.existsSync(resolvedInitial)
+      ? fs.statSync(resolvedInitial).isDirectory()
+        ? resolvedInitial
+        : path.dirname(resolvedInitial)
+      : '';
+
+  let selectedPath = '';
+
+  if (process.platform === 'win32') {
+    const escapedInitial = safeInitialDir.replace(/'/g, "''");
+    const psLines = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$owner = New-Object System.Windows.Forms.Form',
+      '$owner.TopMost = $true',
+    ];
+    if (mode === 'file') {
+      psLines.push(
+        '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+        "$dlg.Title = '选择仿真状态帧文件 (.jsonl)'",
+        "$dlg.Filter = 'JSONL 状态帧 (*.jsonl)|*.jsonl|所有文件 (*.*)|*.*'",
+        ...(escapedInitial ? [`$dlg.InitialDirectory = '${escapedInitial}'`] : []),
+        '$res = $dlg.ShowDialog($owner)',
+        'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($dlg.FileName) }',
+      );
+    } else {
+      psLines.push(
+        '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+        "$dlg.Description = '选择仿真输出目录 (EventExport_CSV 或含 .csv 的场景目录)'",
+        '$dlg.ShowNewFolderButton = $false',
+        ...(escapedInitial ? [`$dlg.SelectedPath = '${escapedInitial}'`] : []),
+        '$res = $dlg.ShowDialog($owner)',
+        'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($dlg.SelectedPath) }',
+      );
+    }
+    psLines.push('$owner.Dispose()');
+    const encoded = Buffer.from(psLines.join('\n'), 'utf16le').toString('base64');
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+      { timeout: 120000, windowsHide: true },
+    );
+    selectedPath = stdout.trim();
+  } else if (process.platform === 'darwin') {
+    const script =
+      mode === 'file'
+        ? 'POSIX path of (choose file of type {"jsonl"} with prompt "选择仿真状态帧文件 (.jsonl)")'
+        : 'POSIX path of (choose folder with prompt "选择仿真输出目录")';
+    try {
+      const { stdout } = await execFileAsync('osascript', ['-e', script], { timeout: 120000 });
+      selectedPath = stdout.trim();
+    } catch {
+      return { cancelled: true };
+    }
+  } else {
+    const args =
+      mode === 'file'
+        ? ['--file-selection', '--title=选择仿真状态帧文件 (.jsonl)', '--file-filter=*.jsonl']
+        : ['--file-selection', '--directory', '--title=选择仿真输出目录'];
+    try {
+      const { stdout } = await execFileAsync('zenity', args, { timeout: 120000 });
+      selectedPath = stdout.trim();
+    } catch {
+      return { cancelled: true };
+    }
+  }
+
+  if (!selectedPath) {
+    return { cancelled: true };
+  }
+
+  const probe = probeSimulationPath(selectedPath);
+  return {
+    cancelled: false,
+    path: selectedPath,
+    probe,
+  };
+}
+
+const SKIP_DISCOVERY_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  'dist',
+  'dist-ui',
+  'build',
+  'windows',
+  'program files',
+  'program files (x86)',
+  '$recycle.bin',
+  'system volume information',
+  'appdata',
+  'programdata',
+  'recovery',
+  'msocache',
+]);
+
+const SIM_TABLE_MARKERS = new Set([
+  'SimInfo',
+  'SideCreated',
+  'UnitCreated',
+  'WeaponFired',
+  'FuelConsumed',
+  'Engagement',
+  'Detected',
+  'SensorDetection',
+  'UnitPositions',
+]);
+
+const DRIVE_SIM_DIR_PATTERN = /eventexport|想定|simulation|simdata|f1|cmo/i;
+
+/**
+ * 懒人一键发现：扫描常见本地目录与工程仿真目录，自动识别可挂载的 EventExport_CSV 与 .jsonl 数据源
+ */
+export function discoverLocalSimulationSources(options?: {
+  extraRoots?: string[];
+  existingPaths?: string[];
+  maxDepth?: number;
+  maxResults?: number;
+  scanSystemRoots?: boolean;
+}): DiscoveredDataSourceCandidate[] {
+  const maxResults = Math.max(1, options?.maxResults ?? 24);
+  const maxDepthDefault = Math.max(1, options?.maxDepth ?? 3);
+  const scanSystemRoots = options?.scanSystemRoots !== false;
+
+  const existingKeys = new Set<string>();
+  for (const p of options?.existingPaths ?? []) {
+    if (!p?.trim()) continue;
+    existingKeys.add(path.resolve(resolvePhysicalPath(p)).toLowerCase());
+  }
+
+  const roots: Array<{ dir: string; depth: number }> = [];
+  const rootSeen = new Set<string>();
+  const addRoot = (dirPath: string | undefined, depth: number) => {
+    if (!dirPath?.trim()) return;
+    const resolved = path.resolve(dirPath.trim());
+    const key = resolved.toLowerCase();
+    if (rootSeen.has(key)) return;
+    try {
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
+    } catch {
+      return;
+    }
+    rootSeen.add(key);
+    roots.push({ dir: resolved, depth });
+  };
+
+  for (const r of options?.extraRoots ?? []) {
+    addRoot(r, maxDepthDefault);
+  }
+
+  if (scanSystemRoots) {
+    addRoot(DEFAULT_SIMULATIONS_DIR, 2);
+    addRoot(path.join(REPO_ROOT, 'LabConsole', 'outputs'), 4);
+    addRoot(path.join(REPO_ROOT, 'demo-ui', 'proxy', 'testdata'), 2);
+    addRoot(path.join(REPO_ROOT, 'data'), 3);
+
+    const envDirs = process.env.EVAL_SIM_DATA_DIRS;
+    if (envDirs) {
+      for (const p of envDirs.split(/[;,]/)) {
+        addRoot(p, 2);
+      }
+    }
+
+    const tmpNorm = os.tmpdir().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    for (const p of options?.existingPaths ?? []) {
+      if (!p?.trim()) continue;
+      const resolved = path.resolve(resolvePhysicalPath(p));
+      const parent = path.dirname(resolved);
+      const parentNorm = parent.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+      if (parent && parent !== path.parse(parent).root && (!tmpNorm || !parentNorm.startsWith(tmpNorm))) {
+        addRoot(parent, 2);
+      }
+    }
+
+    const home = os.homedir();
+    for (const sub of ['Desktop', 'Downloads', 'Documents']) {
+      addRoot(path.join(home, sub), 2);
+    }
+
+    if (process.platform === 'win32') {
+      for (let code = 67; code <= 90; code += 1) {
+        const driveRoot = `${String.fromCharCode(code)}:\\`;
+        try {
+          if (!fs.existsSync(driveRoot)) continue;
+          const entries = fs.readdirSync(driveRoot, { withFileTypes: true });
+          for (const ent of entries) {
+            if (!ent.isDirectory()) continue;
+            const lower = ent.name.toLowerCase();
+            if (SKIP_DISCOVERY_DIRS.has(lower) || lower.startsWith('.')) continue;
+            if (DRIVE_SIM_DIR_PATTERN.test(ent.name)) {
+              addRoot(path.join(driveRoot, ent.name), 2);
+            }
+          }
+        } catch {
+          // 忽略无权限或未就绪盘符
+        }
+      }
+    }
+  }
+
+  const results: DiscoveredDataSourceCandidate[] = [];
+  const hitKeys = new Set<string>();
+  let visitedDirs = 0;
+  const maxVisitedDirs = 600;
+
+  const recordCandidate = (candidatePath: string) => {
+    if (results.length >= maxResults) return;
+    const probe = probeSimulationPath(candidatePath);
+    if (!probe.accessible || !probe.kind) return;
+    if (probe.kind === 'csv_dir' && (probe.fileCount ?? 0) === 0) return;
+    if (probe.kind === 'jsonl_file' && (probe.totalSizeBytes ?? 0) === 0) return;
+
+    const resolved = path.resolve(probe.resolvedPath ?? candidatePath);
+    const key = resolved.toLowerCase();
+    if (hitKeys.has(key)) return;
+    hitKeys.add(key);
+
+    results.push({
+      path: resolved,
+      portablePath: toPortablePath(resolved),
+      kind: probe.kind,
+      scenarioName: probe.scenarioName,
+      fileCount: probe.fileCount,
+      totalSizeBytes: probe.totalSizeBytes,
+      isMonteCarlo: probe.isMonteCarlo,
+      detectedRunCount: probe.detectedRunCount,
+      alreadyRegistered: existingKeys.has(key),
+    });
+  };
+
+  const scanDir = (dir: string, remainingDepth: number) => {
+    if (results.length >= maxResults || visitedDirs >= maxVisitedDirs) return;
+    visitedDirs += 1;
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    const csvFiles: string[] = [];
+    const subDirs: string[] = [];
+
+    for (const ent of entries) {
+      if (ent.isFile()) {
+        const lower = ent.name.toLowerCase();
+        if (lower.endsWith('.csv')) {
+          csvFiles.push(ent.name);
+        } else if (lower.endsWith('.jsonl')) {
+          recordCandidate(path.join(dir, ent.name));
+        }
+      } else if (ent.isDirectory()) {
+        const lower = ent.name.toLowerCase();
+        if (!SKIP_DISCOVERY_DIRS.has(lower) && !lower.startsWith('.')) {
+          subDirs.push(path.join(dir, ent.name));
+        }
+      }
+    }
+
+    if (csvFiles.length > 0) {
+      const hasSimMarker =
+        /eventexport/i.test(path.basename(dir)) ||
+        csvFiles.some((f) => SIM_TABLE_MARKERS.has(resolveCanonicalCsvEventName(f)));
+      if (hasSimMarker) {
+        recordCandidate(dir);
+        return;
+      }
+    }
+
+    if (remainingDepth <= 0) return;
+    for (const sub of subDirs) {
+      if (results.length >= maxResults || visitedDirs >= maxVisitedDirs) break;
+      scanDir(sub, remainingDepth - 1);
+    }
+  };
+
+  for (const root of roots) {
+    if (results.length >= maxResults || visitedDirs >= maxVisitedDirs) break;
+    scanDir(root.dir, root.depth);
+  }
+
+  return results.sort((a, b) => {
+    if (a.alreadyRegistered !== b.alreadyRegistered) {
+      return a.alreadyRegistered ? 1 : -1;
+    }
+    if ((b.fileCount ?? 0) !== (a.fileCount ?? 0)) {
+      return (b.fileCount ?? 0) - (a.fileCount ?? 0);
+    }
+    return a.portablePath.localeCompare(b.portablePath);
+  });
+}
+
 export class DataSourceStore {
   private filePath: string;
   private sources = new Map<string, SimulationDataSource>();
   private activeSourceId: string | null = null;
+  private dismissedBuiltinIds = new Set<string>();
 
   constructor(filePath?: string, builtinSamples?: { gj11CsvDir?: string; bsSampleJsonl?: string }) {
     ensureSimulationsDir();
@@ -296,8 +639,6 @@ export class DataSourceStore {
       ? toPortablePath(builtin.bsSampleJsonl)
       : 'demo-ui/proxy/testdata/bs-frames-sample.jsonl';
 
-    const default55thPath = 'J:\\55所\\想定导出\\EventExport_CSV';
-
     const presets: SimulationDataSource[] = [
       {
         id: 'gj11_bvr_real',
@@ -308,18 +649,6 @@ export class DataSourceStore {
         isBuiltin: true,
         enabled: true,
         scenarioName: 'GJ-11 vs HaveRaider BVR实测CSV (双BOM全表)',
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: '55th_taihai_csv',
-        name: '55所台海场景想定全量事件导出 (EventExport_CSV)',
-        kind: 'csv_dir',
-        path: default55thPath,
-        description: '55所大型实景推演事件全量导出（台海场景，包含红/蓝/绿/俄多阵营）',
-        isBuiltin: true,
-        enabled: true,
-        scenarioName: '台海场景',
         createdAt: now,
         updatedAt: now,
       },
@@ -346,27 +675,81 @@ export class DataSourceStore {
     return path.resolve(resolvePhysicalPath(p, id)).toLowerCase();
   }
 
+  private normalizeCaseDirKey(p: string, id?: string): string {
+    return path
+      .resolve(resolvePhysicalPath(p, id))
+      .replace(/[\\/]EventExport_CSV[\\/]?$/i, '')
+      .replace(/[\\/]+$/, '')
+      .toLowerCase();
+  }
+
+  findByPath(targetPath: string): SimulationDataSource | undefined {
+    const exactKey = this.normalizePathKey(targetPath);
+    const dirKey = this.normalizeCaseDirKey(targetPath);
+    for (const s of this.sources.values()) {
+      if (
+        this.normalizePathKey(s.path, s.id) === exactKey ||
+        this.normalizeCaseDirKey(s.path, s.id) === dirKey
+      ) {
+        return s;
+      }
+    }
+    return undefined;
+  }
+
   private load(): void {
     if (!fs.existsSync(this.filePath)) return;
     try {
       const raw = fs.readFileSync(this.filePath, 'utf-8');
       const parsed = JSON.parse(raw) as
         | SimulationDataSource[]
-        | { activeSourceId?: string; sources?: SimulationDataSource[] };
+        | { activeSourceId?: string; dismissedBuiltinIds?: string[]; sources?: SimulationDataSource[] };
       const list = Array.isArray(parsed) ? parsed : (parsed.sources ?? []);
-      if (!Array.isArray(parsed) && parsed.activeSourceId) {
-        this.activeSourceId = parsed.activeSourceId;
+      if (!Array.isArray(parsed)) {
+        if (parsed.activeSourceId) {
+          this.activeSourceId = parsed.activeSourceId;
+        }
+        if (Array.isArray(parsed.dismissedBuiltinIds)) {
+          for (const id of parsed.dismissedBuiltinIds) {
+            if (typeof id === 'string' && id.trim()) {
+              this.dismissedBuiltinIds.add(id.trim());
+              this.sources.delete(id.trim());
+            }
+          }
+        }
       }
       const seenPaths = new Map<string, string>();
       for (const existing of this.sources.values()) {
         seenPaths.set(this.normalizePathKey(existing.path, existing.id), existing.id);
       }
+      let pruned = false;
       if (Array.isArray(list)) {
         for (const item of list) {
           if (!item?.id || !item?.path) continue;
-          // 跨机器自愈：如果历史绝对路径可映射到当前工程相对路径，自动修正存储形式
+          if (this.dismissedBuiltinIds.has(item.id)) {
+            if (this.activeSourceId === item.id) {
+              this.activeSourceId = null;
+            }
+            pruned = true;
+            continue;
+          }
+          // 55th_taihai_csv 不再作为内置数据源：若历史配置中仍带 isBuiltin 标记则降级为普通自定义数据源
+          if (item.id === '55th_taihai_csv' && item.isBuiltin) {
+            item.isBuiltin = false;
+            pruned = true;
+          }
+          // 自动清理已失效的系统临时目录非内置数据源（避免测试或临时目录污染列表）
           const resolved = resolvePhysicalPath(item.path, item.id);
-          if (fs.existsSync(resolved)) {
+          const existsOnDisk = fs.existsSync(resolved);
+          if (!item.isBuiltin && isEphemeralTempPath(item.path) && !existsOnDisk) {
+            if (this.activeSourceId === item.id) {
+              this.activeSourceId = null;
+            }
+            pruned = true;
+            continue;
+          }
+          // 跨机器自愈：如果历史绝对路径可映射到当前工程相对路径，自动修正存储形式
+          if (existsOnDisk) {
             const portable = toPortablePath(resolved);
             if (portable !== item.path && !path.isAbsolute(portable)) {
               item.path = portable;
@@ -383,6 +766,9 @@ export class DataSourceStore {
           seenPaths.set(pKey, item.id);
           this.sources.set(item.id, item);
         }
+      }
+      if (pruned) {
+        this.save();
       }
     } catch {
       // 容错读取
@@ -421,6 +807,9 @@ export class DataSourceStore {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const payload = {
         activeSourceId: this.getActiveSourceId(),
+        ...(this.dismissedBuiltinIds.size > 0
+          ? { dismissedBuiltinIds: Array.from(this.dismissedBuiltinIds) }
+          : {}),
         sources: Array.from(this.sources.values()),
       };
       fs.writeFileSync(this.filePath, JSON.stringify(payload, null, 2), 'utf-8');
@@ -446,10 +835,6 @@ export class DataSourceStore {
         return this.activeSourceId;
       }
     }
-    const taihai = this.sources.get('55th_taihai_csv');
-    if (taihai && fs.existsSync(resolvePhysicalPath(taihai.path, taihai.id))) {
-      return '55th_taihai_csv';
-    }
     if (this.sources.has('gj11_bvr_real')) return 'gj11_bvr_real';
     return this.activeSourceId ?? Array.from(this.sources.keys())[0] ?? '';
   }
@@ -470,7 +855,7 @@ export class DataSourceStore {
     return existing;
   }
 
-  listAll(knownRunIds?: Set<string>): DataSourceStatus[] {
+  listAll(knownRunIds?: Set<string>, knownRunPaths?: Map<string, string>): DataSourceStatus[] {
     const result: DataSourceStatus[] = [];
     for (const src of this.sources.values()) {
       const probe = probeSimulationPath(src.path, src.id);
@@ -485,15 +870,21 @@ export class DataSourceStore {
               return (Number.isFinite(na) ? na : Number.MAX_SAFE_INTEGER) - (Number.isFinite(nb) ? nb : Number.MAX_SAFE_INTEGER);
             })[0]
         : undefined;
+      const pathMatchedRunId =
+        knownRunPaths?.get(this.normalizePathKey(src.path, src.id)) ??
+        knownRunPaths?.get(this.normalizeCaseDirKey(src.path, src.id));
       const isImported =
-        knownRunIds &&
-        (knownRunIds.has(canonicalRunId) ||
-          knownRunIds.has(src.id) ||
-          Boolean(mcRunId) ||
-          (probe.timelineId && knownRunIds.has(`csv-${probe.timelineId}`)) ||
-          (probe.timelineId && knownRunIds.has(probe.timelineId)));
+        Boolean(pathMatchedRunId) ||
+        (knownRunIds &&
+          (knownRunIds.has(canonicalRunId) ||
+            knownRunIds.has(src.id) ||
+            Boolean(mcRunId) ||
+            (probe.timelineId && knownRunIds.has(`csv-${probe.timelineId}`)) ||
+            (probe.timelineId && knownRunIds.has(probe.timelineId))));
       const resolvedImportedRunId = isImported
-        ? (knownRunIds.has(canonicalRunId) ? canonicalRunId : mcRunId ?? canonicalRunId)
+        ? (knownRunIds?.has(canonicalRunId)
+            ? canonicalRunId
+            : mcRunId ?? pathMatchedRunId ?? canonicalRunId)
         : undefined;
 
       const resolved = probe.resolvedPath ?? resolvePhysicalPath(src.path, src.id);
@@ -529,10 +920,7 @@ export class DataSourceStore {
   upsert(source: Omit<SimulationDataSource, 'createdAt' | 'updatedAt'>): SimulationDataSource {
     const now = new Date().toISOString();
     const portable = toPortablePath(resolvePhysicalPath(source.path, source.id));
-    const pKey = this.normalizePathKey(portable, source.id);
-    const samePathExisting = Array.from(this.sources.values()).find(
-      (s) => this.normalizePathKey(s.path, s.id) === pKey,
-    );
+    const samePathExisting = this.findByPath(portable);
     const existing = this.sources.get(source.id) ?? samePathExisting;
     const item: SimulationDataSource = {
       ...existing,
@@ -543,6 +931,7 @@ export class DataSourceStore {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
+    this.dismissedBuiltinIds.delete(item.id);
     this.sources.set(item.id, item);
     this.save();
     return item;
@@ -581,10 +970,19 @@ export class DataSourceStore {
     const existing = this.sources.get(id);
     if (!existing) return false;
     if (existing.isBuiltin) {
-      throw new Error(`内置测试数据源 [${id}] 受系统保护，禁止直接删除`);
+      const isOnline = fs.existsSync(resolvePhysicalPath(existing.path, existing.id));
+      if (isOnline) {
+        throw new Error(`内置测试数据源 [${id}] 当前在线且受系统保护，禁止直接删除`);
+      }
+      this.dismissedBuiltinIds.add(id);
     }
     const res = this.sources.delete(id);
-    if (res) this.save();
+    if (res) {
+      if (this.activeSourceId === id) {
+        this.activeSourceId = null;
+      }
+      this.save();
+    }
     return res;
   }
 }

@@ -160,7 +160,7 @@ export function CanvasNodeCard({
         const aggCount = node.config.aggregations?.length ?? 0;
         return keyCount > 0
           ? `按 ${keyCount} 主键分组 · ${aggCount} 项聚合度量`
-          : '全表标量归约 (N ➔ 1)';
+          : '全表汇总 (N ➔ 1)';
       }
       case 'result_output':
         return node.config.targetField

@@ -182,7 +182,7 @@ export function NodeLineageCard({ report, nodeTitle, nodeType }: NodeLineageCard
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded bg-slate-800 border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-500">
-                            <span>⚪ 未被下游消费</span>
+                            <span>未被下游引用</span>
                           </span>
                         )}
                       </div>

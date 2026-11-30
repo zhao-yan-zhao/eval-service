@@ -64,17 +64,19 @@ export function CockpitParetoMcdaTab({ studyId, comparison }: CockpitParetoMcdaT
           return `<b>${p.data.name}</b><br/>${xLabel}: ${p.data.value[0].toFixed(2)}<br/>${yLabel}: ${p.data.value[1].toFixed(2)}<br/>${p.data.optimal ? '★ 帕累托最优' : '被支配方案'}`;
         },
       },
-      grid: { left: 50, right: 24, top: 24, bottom: 40 },
+      grid: { left: 66, right: 36, top: 38, bottom: 44 },
       xAxis: {
         name: xLabel,
         nameLocation: 'middle',
-        nameGap: 24,
+        nameGap: 26,
         nameTextStyle: { color: '#94a3b8', fontSize: 11 },
         axisLabel: { color: '#94a3b8', fontSize: 11 },
         splitLine: { lineStyle: { color: 'rgba(148,163,184,0.15)' } },
       },
       yAxis: {
         name: yLabel,
+        nameLocation: 'middle',
+        nameGap: 46,
         nameTextStyle: { color: '#94a3b8', fontSize: 11 },
         axisLabel: { color: '#94a3b8', fontSize: 11 },
         splitLine: { lineStyle: { color: 'rgba(148,163,184,0.15)' } },
@@ -83,7 +85,8 @@ export function CockpitParetoMcdaTab({ studyId, comparison }: CockpitParetoMcdaT
         {
           type: 'scatter',
           symbolSize: 16,
-          label: { show: true, position: 'top', color: '#e2e8f0', fontSize: 11, formatter: '{b}' },
+          label: { show: true, position: 'top', distance: 6, color: '#e2e8f0', fontSize: 11, formatter: '{b}' },
+          labelLayout: { hideOverlap: false, moveOverlap: 'shiftY' },
           data: paretoPoints.map((pt) => ({
             name: pt.isParetoOptimal ? `★ ${pt.label}` : pt.label,
             value: [pt.x, pt.y],

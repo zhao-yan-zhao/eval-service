@@ -3,7 +3,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
-export const CURRENT_SCHEMA_VERSION = '4.1.0';
+export const SCHEMA_V41 = '4.1.0';
+export const SCHEMA_V42 = '4.2.0';
+export const CURRENT_SCHEMA_VERSION = SCHEMA_V42;
 export const CURRENT_BUILTIN_SEED_REVISION = '2026.11.v4.1';
 
 export const LEGACY_V2_TABLES = [
@@ -123,6 +125,115 @@ export function ensureV41ColumnsAndIndexes(db: DatabaseSync): void {
   }
 }
 
+export function ensureV42TablesAndIndexes(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS f1_task_bindings (
+      source_instance      TEXT    NOT NULL DEFAULT 'local',
+      task_id              TEXT    NOT NULL,
+      round_id             TEXT    NOT NULL,
+      round_number         INTEGER NOT NULL DEFAULT 1,
+      base_round_id        TEXT,
+      task_name            TEXT,
+      stage                INTEGER,
+      session_id           TEXT,
+      conversation_id      TEXT,
+      goal_text            TEXT,
+      criteria_json        TEXT,
+      experiment_vars_json TEXT,
+      system_id            TEXT,
+      system_version       TEXT,
+      focus_side           TEXT,
+      scenario_path        TEXT,
+      scenario_name        TEXT,
+      bound_by             TEXT,
+      bound_at             TEXT,
+      created_at           TEXT    NOT NULL,
+      updated_at           TEXT    NOT NULL,
+      PRIMARY KEY (source_instance, task_id, round_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_f1_bindings_system
+      ON f1_task_bindings (system_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_bindings_updated
+      ON f1_task_bindings (updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS f1_task_links (
+      identity_key       TEXT    PRIMARY KEY,
+      source_instance    TEXT    NOT NULL,
+      task_id            TEXT    NOT NULL,
+      round_id           TEXT    NOT NULL,
+      round_number       INTEGER,
+      run_id             TEXT,
+      eval_id            TEXT,
+      study_id           TEXT,
+      link_kind          TEXT    NOT NULL
+                         CHECK (link_kind IN ('run','evaluation','study','feedback','archive','latest_summary')),
+      system_id          TEXT,
+      system_version     TEXT,
+      focus_side         TEXT,
+      is_latest          INTEGER NOT NULL DEFAULT 0 CHECK (is_latest IN (0,1)),
+      health_report_json TEXT,
+      feedback_json      TEXT,
+      created_at         TEXT    NOT NULL,
+      updated_at         TEXT    NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_f1_links_task_round
+      ON f1_task_links (source_instance, task_id, round_id, link_kind, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_links_run
+      ON f1_task_links (run_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_links_eval
+      ON f1_task_links (eval_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_links_study
+      ON f1_task_links (study_id, created_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_f1_links_latest
+      ON f1_task_links (source_instance, task_id, round_id, link_kind)
+      WHERE is_latest = 1;
+
+    CREATE TABLE IF NOT EXISTS f1_ingest_jobs (
+      job_id             TEXT    PRIMARY KEY,
+      identity_key       TEXT    NOT NULL,
+      source_instance    TEXT    NOT NULL,
+      task_id            TEXT    NOT NULL,
+      round_id           TEXT    NOT NULL,
+      run_id             TEXT,
+      status             TEXT    NOT NULL
+                         CHECK (status IN ('queued','ingesting','health_checking','binding',
+                                           'evaluating','feedback','done','degraded',
+                                           'failed','canceled')),
+      stage              TEXT    NOT NULL,
+      progress           REAL    NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 1),
+      eval_id            TEXT,
+      study_id           TEXT,
+      health_report_json TEXT,
+      warnings_json      TEXT,
+      error_code         TEXT,
+      error_message      TEXT,
+      payload_hash       TEXT,
+      created_at         TEXT    NOT NULL,
+      updated_at         TEXT    NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_f1_jobs_identity
+      ON f1_ingest_jobs (identity_key, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_jobs_status
+      ON f1_ingest_jobs (status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_f1_jobs_task
+      ON f1_ingest_jobs (source_instance, task_id, round_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS v4_eval_feedback (
+      eval_id       TEXT PRIMARY KEY,
+      feedback_json TEXT NOT NULL,
+      created_at    TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_v4_eval_feedback_created
+      ON v4_eval_feedback (created_at DESC);
+  `);
+  try {
+    db.exec('ALTER TABLE v4_eval_results ADD COLUMN summary_v2_json TEXT');
+  } catch {
+    // 列已存在时静默跳过（与 4.1 的 ALTER 风格一致）
+  }
+}
+
+
 export function backupLegacyDatabaseIfNeeded(
   db: DatabaseSync,
   dbPath: string,
@@ -154,6 +265,29 @@ export function backupLegacyDatabaseIfNeeded(
   }
 }
 
+function backupDatabaseForSchemaUpgrade(
+  db: DatabaseSync,
+  dbPath: string,
+  fromVersion: string | null,
+  toVersion: string,
+): string | null {
+  if (dbPath === ':memory:') return null;
+  try {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // 非 WAL / 只读句柄等场景跳过 checkpoint，仍尝试文件复制
+    }
+    const safeFrom = (fromVersion ?? 'legacy').replace(/[^0-9A-Za-z._-]/g, '_');
+    const backupPath = `${dbPath}.${safeFrom}-to-${toVersion}-${Date.now()}.bak`;
+    fs.copyFileSync(dbPath, backupPath);
+    return backupPath;
+  } catch (err) {
+    console.warn('[legacy-migrator] schema 4.2 backup failed (migration continues):', err);
+    return null;
+  }
+}
+
 export function runSchemaMigrations(
   db: DatabaseSync,
   dbPath: string,
@@ -169,7 +303,7 @@ export function runSchemaMigrations(
 
   const currentVer = getMetaValue(db, 'schema_version');
   const needsLegacyMigration = !currentVer || compareSemver(currentVer, '4.0.0') < 0;
-  const needsV41Upgrade = !currentVer || compareSemver(currentVer, CURRENT_SCHEMA_VERSION) < 0;
+  const needsV41Upgrade = !currentVer || compareSemver(currentVer, SCHEMA_V41) < 0;
 
   if (needsLegacyMigration) {
     const legacyCounts: Record<string, number> = {};
@@ -302,7 +436,23 @@ export function runSchemaMigrations(
         result.repairedPollutedRecords += Number(info.changes ?? 0);
       }
 
-      setMetaValue(db, 'schema_version', CURRENT_SCHEMA_VERSION);
+      setMetaValue(db, 'schema_version', SCHEMA_V41);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ── 4.1.0 → 4.2.0：F1 双向桥接表（必须单独分段，避免 4.1 块提前写最新版本戳）──
+  const afterV41 = getMetaValue(db, 'schema_version');
+  if (!afterV41 || compareSemver(afterV41, SCHEMA_V42) < 0) {
+    const v42Backup = backupDatabaseForSchemaUpgrade(db, dbPath, afterV41, SCHEMA_V42);
+    if (v42Backup && !result.backupPath) result.backupPath = v42Backup;
+    db.exec('BEGIN');
+    try {
+      ensureV42TablesAndIndexes(db);
+      setMetaValue(db, 'schema_version', SCHEMA_V42);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');

@@ -14,6 +14,7 @@ import {
   FileText,
   FileUp,
   Folder,
+  FolderOpen,
   HardDrive,
   Layers,
   Pause,
@@ -24,6 +25,7 @@ import {
   RotateCcw,
   Settings,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   Wrench,
@@ -32,9 +34,11 @@ import {
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   evalApi,
+  formatRunDisplayName,
   type ComponentManifest,
   type DataSourceProbeResult,
   type DataSourceStatus,
+  type DiscoveredDataSourceCandidate,
   type ImportJobStatus,
   type StoredRunSummary,
 } from '../api.ts';
@@ -97,6 +101,9 @@ export function GlobalSettingsModal({
   const [newKind, setNewKind] = useState<'csv_dir' | 'jsonl_file'>('csv_dir');
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<DataSourceProbeResult | null>(null);
+  const [pickingPath, setPickingPath] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveredSources, setDiscoveredSources] = useState<DiscoveredDataSourceCandidate[] | null>(null);
 
   const loadJobs = async () => {
     try {
@@ -178,20 +185,21 @@ export function GlobalSettingsModal({
     }
   };
 
-  const handleAddAndActivate = async (e: FormEvent) => {
-    e.preventDefault();
-    const cleanPath = newPath.trim();
-    if (!cleanPath) return;
+  const mountAndActivateSource = async (params: {
+    path: string;
+    name: string;
+    kind: 'csv_dir' | 'jsonl_file';
+    onSuccess?: () => void;
+  }) => {
     const id = `ds_${Date.now().toString(36)}`;
-    const name = newName.trim() || probe?.scenarioName || cleanPath;
     setActivatingId(id);
     setMsg(null);
     try {
       const saved = await evalApi.upsertDataSource({
         id,
-        name,
-        kind: newKind,
-        path: cleanPath,
+        name: params.name,
+        kind: params.kind,
+        path: params.path,
         enabled: true,
       });
       const actualId = saved?.dataSource?.id ?? id;
@@ -199,21 +207,100 @@ export function GlobalSettingsModal({
       setDataSources(res.dataSources);
       setServerActiveSourceId(res.activeSourceId);
       await onActivated(res.runId, res.activeSourceId);
-      setNewPath('');
-      setNewName('');
-      setProbe(null);
+      params.onSuccess?.();
       setMsg({
         kind: 'ok',
         text:
           res.isMonteCarlo && res.importedRunCount
-            ? `已注册并识别 ${res.importedRunCount} 局蒙特卡洛推演「${name}」，默认激活 MC #1（Run: ${res.runId}）；如需全量轨迹入库可点击「SQLite 全量入库」`
-            : `已注册并设为当前测试数据「${name}」`,
+            ? `已注册并识别 ${res.importedRunCount} 局蒙特卡洛推演「${params.name}」，默认激活 MC #1（Run: ${res.runId}）；如需全量轨迹入库可点击「SQLite 全量入库」`
+            : `已注册并设为当前测试数据「${params.name}」`,
       });
     } catch (err) {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setActivatingId(null);
     }
+  };
+
+  const handleAddAndActivate = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanPath = newPath.trim();
+    if (!cleanPath) return;
+    const name = newName.trim() || probe?.scenarioName || cleanPath;
+    await mountAndActivateSource({
+      path: cleanPath,
+      name,
+      kind: newKind,
+      onSuccess: () => {
+        setNewPath('');
+        setNewName('');
+        setProbe(null);
+      },
+    });
+  };
+
+  const handlePickPath = async (target: 'new' | 'relocate', mode: 'directory' | 'file') => {
+    setPickingPath(true);
+    setMsg(null);
+    try {
+      const initialDir = target === 'new' ? newPath.trim() : relocatePath.trim();
+      const res = await evalApi.pickDataSourcePath(mode, initialDir || undefined);
+      if (res.cancelled || !res.path) return;
+      if (target === 'new') {
+        setNewPath(res.path);
+        setProbe(res.probe ?? null);
+        if (res.probe?.accessible) {
+          if (res.probe.kind) setNewKind(res.probe.kind);
+          if (!newName.trim() && res.probe.scenarioName) {
+            setNewName(res.probe.scenarioName);
+          }
+        }
+      } else {
+        setRelocatePath(res.path);
+        setRelocateProbe(res.probe ?? null);
+      }
+    } catch (err) {
+      setMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setPickingPath(false);
+    }
+  };
+
+  const handleDiscoverSources = async () => {
+    setDiscovering(true);
+    setMsg(null);
+    try {
+      const res = await evalApi.discoverDataSources();
+      setDiscoveredSources(res.items);
+      if (res.items.length === 0) {
+        setMsg({
+          kind: 'err',
+          text: '未在常见本地目录中发现新的仿真数据源，请使用「选择文件夹」或手动输入路径。',
+        });
+      }
+    } catch (err) {
+      setMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const handleQuickMountDiscovered = async (item: DiscoveredDataSourceCandidate) => {
+    const name = item.scenarioName || item.portablePath;
+    await mountAndActivateSource({
+      path: item.portablePath,
+      name,
+      kind: item.kind,
+      onSuccess: () => {
+        setDiscoveredSources((prev) =>
+          prev
+            ? prev.map((entry) =>
+                entry.path === item.path ? { ...entry, alreadyRegistered: true } : entry,
+              )
+            : prev,
+        );
+      },
+    });
   };
 
   const handleDeleteDataSource = async (id: string) => {
@@ -421,10 +508,10 @@ export function GlobalSettingsModal({
       if (res.ok) {
         if (type === 'operator') {
           setActiveOperatorDbName(res.activeDb);
-          setMsg({ kind: 'ok', text: `已成功切换三库标准知识库为「${res.activeDb}」！` });
+          setMsg({ kind: 'ok', text: `已切换标准资产库为「${res.activeDb}」` });
         } else {
           setActiveScenarioDbName(res.activeDb);
-          setMsg({ kind: 'ok', text: `已成功切换想定推演数据库为「${res.activeDb}」！` });
+          setMsg({ kind: 'ok', text: `已切换想定推演库为「${res.activeDb}」` });
         }
         await loadDatabases();
         if (onRefreshAll) await onRefreshAll();
@@ -447,7 +534,7 @@ export function GlobalSettingsModal({
         template: type === 'operator' ? templateChoice : undefined,
       });
       if (res.ok) {
-        setMsg({ kind: 'ok', text: `成功创建并激活${type === 'operator' ? '三库标准库' : '想定库'}「${res.created}」！` });
+        setMsg({ kind: 'ok', text: `已创建并启用${type === 'operator' ? '标准资产库' : '想定库'}「${res.created}」` });
         setDbModal(null);
         setModalInputName('');
         await loadDatabases();
@@ -470,7 +557,7 @@ export function GlobalSettingsModal({
         targetDbName: cleanName.endsWith('.db') ? cleanName : `${cleanName}.db`,
       });
       if (res.ok) {
-        setMsg({ kind: 'ok', text: `成功克隆并激活${type === 'operator' ? '三库标准库' : '想定库'}「${res.cloned}」！` });
+        setMsg({ kind: 'ok', text: `已克隆并启用${type === 'operator' ? '标准资产库' : '想定库'}「${res.cloned}」` });
         setDbModal(null);
         setModalInputName('');
         await loadDatabases();
@@ -504,7 +591,7 @@ export function GlobalSettingsModal({
         switchNow: true,
       });
       if (res.ok) {
-        setMsg({ kind: 'ok', text: `成功导入并激活${type === 'operator' ? '三库标准库' : '想定推演库'}「${res.uploaded}」！` });
+        setMsg({ kind: 'ok', text: `已导入并启用${type === 'operator' ? '标准资产库' : '想定库'}「${res.uploaded}」` });
         await loadDatabases();
         if (onRefreshAll) await onRefreshAll();
       }
@@ -608,7 +695,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
       a.download = `f1-eval-v4-assets-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setMsg({ kind: 'ok', text: '全部 V4 资产包导出成功！已保存到本地 JSON' });
+      setMsg({ kind: 'ok', text: '资产包已导出到本地 JSON' });
     } catch (err) {
       setMsg({ kind: 'err', text: '导出资产包失败: ' + String(err) });
     } finally {
@@ -682,7 +769,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
         setImportErrors(res.errors || ['Schema 结构校验未通过']);
         return false;
       }
-      setMsg({ kind: 'ok', text: '组件 JSON Schema 结构校验通过！' });
+      setMsg({ kind: 'ok', text: '组件 JSON Schema 校验通过' });
       return true;
     } catch (err: any) {
       setImportErrors([`JSON 语法解析错误: ${err.message}`]);
@@ -697,7 +784,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
       const parsed = JSON.parse(importJsonText);
       const res = await evalApi.importComponent(parsed);
       if (res.ok) {
-        setMsg({ kind: 'ok', text: `成功导入并注册算子组件「${res.component.name}」(${res.component.id})！` });
+        setMsg({ kind: 'ok', text: `已导入算子组件「${res.component.name}」(${res.component.id})` });
         setShowImportPanel(false);
         setImportJsonText('');
         await loadComponents();
@@ -831,15 +918,49 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
     };
   }, [open, hasRunningJobs]);
 
+  const normalizePathKey = (p?: string): string =>
+    (p || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/\/EventExport_CSV\/?$/i, '')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+
   const currentRun = runs.find((r) => r.runId === selectedRunId);
   const effectiveActiveSourceId = serverActiveSourceId || activeSourceId;
+  const matchedSourceIdForCurrentRun = (() => {
+    const byImported = dataSources.find(
+      (ds) => ds.importedRunId !== undefined && ds.importedRunId === selectedRunId,
+    );
+    if (byImported) return byImported.source.id;
+    const runPathKey = normalizePathKey(currentRun?.scenarioPath);
+    if (runPathKey) {
+      const byPath = dataSources.find(
+        (ds) =>
+          normalizePathKey(ds.resolvedPath) === runPathKey ||
+          normalizePathKey(ds.source.path) === runPathKey,
+      );
+      if (byPath) return byPath.source.id;
+    }
+    return undefined;
+  })();
+  const displayActiveSourceId = matchedSourceIdForCurrentRun ?? effectiveActiveSourceId;
+  const isDbIsolated = Boolean(
+    operatorDbStats?.dbPath &&
+      scenarioDbStats?.dbPath &&
+      operatorDbStats.dbPath !== scenarioDbStats.dbPath,
+  );
+  const builtinOpCount =
+    operatorDbStats?.counts?.builtinOperators ??
+    operatorDbStats?.counts?.v4BuiltinOperators ??
+    null;
 
   const TABS = [
     { id: 'datasources' as const, label: '数据源与测试样本', icon: HardDrive },
     { id: 'database' as const, label: '数据库隔离与存储', icon: Database },
     { id: 'components' as const, label: '算子组件与扩展', icon: Layers },
     { id: 'engine' as const, label: '计算沙箱与算法配置', icon: Cpu },
-    { id: 'alerts' as const, label: '研判告警与防骚扰', icon: Bell },
+    { id: 'alerts' as const, label: '告警抑制策略', icon: Bell },
     { id: 'backup' as const, label: '资产备份与出厂重置', icon: Archive },
   ];
 
@@ -864,13 +985,10 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
           </div>
           <div>
             <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-              系统设置与环境管理控制台
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30 font-mono">
-                System Console
-              </span>
+              系统设置
             </h3>
             <p className="text-xs text-[#8b949e] mt-0.5">
-              统一管理推演测试数据、物理双库隔离、Python 算法沙箱、实时研判防骚扰策略与资产出厂重置
+              管理推演数据源、数据库存储、Python 计算环境、实时告警抑制策略与备份恢复
             </p>
           </div>
         </div>
@@ -929,10 +1047,15 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
           </div>
 
           <div className="p-3 rounded-xl border border-slate-800 bg-slate-900/60 text-[10px] text-slate-400 space-y-1">
-            <div className="font-semibold text-slate-300">系统内核信息</div>
+            <div className="font-semibold text-slate-300">运行环境</div>
             <div>Node: {healthInfo?.nodeVersion ?? 'v24.16.0'}</div>
-            <div>内置物理算子: 36 项</div>
-            <div>双库物理隔离: <span className="text-emerald-400">已就绪</span></div>
+            <div>内置算子: {builtinOpCount !== null ? `${builtinOpCount} 项` : '读取中…'}</div>
+            <div>
+              数据库隔离:{' '}
+              <span className={isDbIsolated ? 'text-emerald-400' : 'text-amber-400'}>
+                {isDbIsolated ? '已隔离（双库）' : '单库共用'}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1048,9 +1171,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
 
                 <div className="space-y-2.5">
                   {dataSources.map((ds) => {
-                    const isActive =
-                      ds.source.id === effectiveActiveSourceId ||
-                      (ds.importedRunId !== undefined && ds.importedRunId === selectedRunId);
+                    const isActive = ds.source.id === displayActiveSourceId;
                     const isBusy = activatingId === ds.source.id;
                     const activeJob = importJobs.find(
                       (j) =>
@@ -1092,6 +1213,11 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                                   已入库 SQLite
                                 </span>
                               )}
+                              {!ds.accessible && (
+                                <span className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300">
+                                  路径不可达
+                                </span>
+                              )}
                               {isActive && (
                                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-300 border border-emerald-500/30">
                                   <CheckCircle2 className="h-3 w-3" />
@@ -1107,7 +1233,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                                 <AlertTriangle className="h-3 w-3 shrink-0 text-amber-400" />
                                 <span>
                                   {ds.error || '当前机器路径不存在'}
-                                  {ds.dedicatedBackupPath ? `（✨ 专用仓已发现备份: ${ds.dedicatedBackupPath}）` : ''}
+                                  {ds.dedicatedBackupPath ? `（专用仓已有备份: ${ds.dedicatedBackupPath}）` : ''}
                                 </span>
                               </div>
                             ) : (
@@ -1192,14 +1318,15 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
 
-                            {!ds.source.isBuiltin && (
+                            {(!ds.source.isBuiltin || !ds.accessible) && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteDataSource(ds.source.id)}
-                                className="rounded-lg border border-[#30363d] bg-[#0f141a] p-1.5 text-rose-400 hover:border-rose-500"
-                                title="移除自定义数据源"
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-950/20 px-2 py-1 text-[11px] text-rose-300 hover:border-rose-400 hover:bg-rose-950/40 transition"
+                                title={ds.source.isBuiltin ? '移除已失效的内置数据源' : '移除自定义数据源'}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
+                                {!ds.accessible && <span>清理</span>}
                               </button>
                             )}
                           </div>
@@ -1301,7 +1428,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                         onClick={() => setRelocatePath(relocateTarget.dedicatedBackupPath!)}
                         className="ml-2 inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[10px] text-emerald-300 hover:border-emerald-400"
                       >
-                        ✨ 一键填入专用仓备份 ({relocateTarget.dedicatedBackupPath})
+                        填入专用仓备份路径 ({relocateTarget.dedicatedBackupPath})
                       </button>
                     )}
                   </div>
@@ -1316,6 +1443,16 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       placeholder="输入当前电脑上的新路径（支持相对路径 data/simulations/...）"
                       className="min-w-[260px] flex-1 rounded-lg border border-[#30363d] bg-[#0f141a] px-3 py-2 font-mono text-xs text-slate-100 focus:border-amber-500 focus:outline-none"
                     />
+                    <button
+                      type="button"
+                      disabled={relocating || pickingPath}
+                      onClick={() => handlePickPath('relocate', 'directory')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#30363d] bg-[#1c2128] px-3 py-2 text-xs text-slate-200 hover:border-amber-400 disabled:opacity-40"
+                      title="打开本地文件夹选择窗口"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-amber-400" />
+                      选择文件夹
+                    </button>
                     <button
                       type="button"
                       disabled={relocating || !relocatePath.trim()}
@@ -1342,8 +1479,8 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       }`}
                     >
                       {relocateProbe.accessible
-                        ? `✅ 探测有效：${relocateProbe.scenarioName || relocateProbe.kind} (${relocateProbe.fileCount ?? 0} 个文件)`
-                        : `❌ ${relocateProbe.error || '路径不可访问'}`}
+                        ? `路径有效：${relocateProbe.scenarioName || relocateProbe.kind} (${relocateProbe.fileCount ?? 0} 个文件)`
+                        : relocateProbe.error || '路径不可访问'}
                     </div>
                   )}
                 </form>
@@ -1384,12 +1521,24 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                 onSubmit={handleAddAndActivate}
                 className="rounded-xl border border-[#2a313c] bg-[#0f141a] p-4 space-y-3"
               >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                  <Plus className="h-4 w-4 text-blue-400" />
-                  挂载本地新仿真目录 / JSONL 文件
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                    <Plus className="h-4 w-4 text-blue-400" />
+                    挂载本地新仿真目录 / JSONL 文件
+                  </div>
+                  <button
+                    type="button"
+                    disabled={discovering}
+                    onClick={handleDiscoverSources}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-950/30 px-3 py-1.5 text-[11px] font-medium text-cyan-200 hover:border-cyan-400 hover:bg-cyan-900/40 disabled:opacity-50 transition"
+                    title="自动扫描工程目录、桌面/下载/文档及盘符下的 EventExport_CSV 与 .jsonl 样本"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 text-cyan-300 ${discovering ? 'animate-spin' : ''}`} />
+                    {discovering ? '正在扫描本机…' : '扫描本机数据源'}
+                  </button>
                 </div>
-                <div className="flex flex-wrap gap-2.5">
-                  <div className="relative min-w-[280px] flex-1">
+                <div className="flex flex-wrap gap-2">
+                  <div className="relative min-w-[260px] flex-1">
                     <Folder className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#8b949e]" />
                     <input
                       required
@@ -1398,10 +1547,30 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                         setNewPath(e.target.value);
                         if (probe) setProbe(null);
                       }}
-                      placeholder="输入 EventExport_CSV 目录或 .jsonl 绝对路径…"
+                      placeholder="输入或选择 EventExport_CSV 目录 / .jsonl 文件路径…"
                       className="w-full rounded-lg border border-[#30363d] bg-[#161b22] py-2 pl-9 pr-3 font-mono text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
                     />
                   </div>
+                  <button
+                    type="button"
+                    disabled={pickingPath}
+                    onClick={() => handlePickPath('new', 'directory')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#1c2128] px-3 py-2 text-xs text-slate-200 hover:border-blue-500 disabled:opacity-40 transition"
+                    title="打开系统文件夹选择对话框"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-300" />
+                    {pickingPath ? '选择中…' : '选择文件夹'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pickingPath}
+                    onClick={() => handlePickPath('new', 'file')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#1c2128] px-3 py-2 text-xs text-slate-200 hover:border-blue-500 disabled:opacity-40 transition"
+                    title="选择单个 .jsonl 状态帧文件"
+                  >
+                    <FileText className="h-3.5 w-3.5 text-cyan-300" />
+                    选 JSONL
+                  </button>
                   <button
                     type="button"
                     disabled={probing || !newPath.trim()}
@@ -1415,7 +1584,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     placeholder="别名（可选）"
-                    className="w-48 rounded-lg border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                    className="w-44 rounded-lg border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
                   />
                   <button
                     type="submit"
@@ -1425,6 +1594,98 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                     保存并立即生效
                   </button>
                 </div>
+
+                {discoveredSources && (
+                  <div className="rounded-lg border border-cyan-500/30 bg-[#161b22] p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-cyan-200 flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+                        扫描结果（共 {discoveredSources.length} 个候选）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDiscoveredSources(null)}
+                        className="text-slate-400 hover:text-slate-200"
+                        title="收起发现结果"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {discoveredSources.length === 0 ? (
+                      <div className="text-[11px] text-slate-400">
+                        暂未发现新的本地仿真目录或 JSONL 文件。
+                      </div>
+                    ) : (
+                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                        {discoveredSources.map((item) => (
+                          <div
+                            key={item.path}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-[#2a313c] bg-[#0f141a] px-3 py-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-100">
+                                  {item.scenarioName || item.portablePath}
+                                </span>
+                                <span className="rounded border border-[#30363d] bg-[#161b22] px-1.5 py-0.5 text-[10px] font-mono text-blue-300">
+                                  {item.kind === 'csv_dir' ? 'CSV 目录' : 'JSONL'}
+                                </span>
+                                {item.isMonteCarlo && (
+                                  <span className="rounded border border-purple-500/30 bg-purple-950/30 px-1.5 py-0.5 text-[10px] text-purple-200">
+                                    MC ×{item.detectedRunCount ?? 1}
+                                  </span>
+                                )}
+                                {item.alreadyRegistered && (
+                                  <span className="rounded border border-emerald-500/30 bg-emerald-950/30 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                    已添加
+                                  </span>
+                                )}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-[#8b949e]" title={item.path}>
+                                {item.portablePath} · {item.fileCount ?? 0} 个文件 ·{' '}
+                                {((item.totalSizeBytes ?? 0) / (1024 * 1024)).toFixed(2)} MB
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setNewPath(item.portablePath);
+                                  setNewKind(item.kind);
+                                  setNewName(item.scenarioName || '');
+                                  setProbe({
+                                    accessible: true,
+                                    path: item.portablePath,
+                                    resolvedPath: item.path,
+                                    kind: item.kind,
+                                    scenarioName: item.scenarioName,
+                                    fileCount: item.fileCount,
+                                    totalSizeBytes: item.totalSizeBytes,
+                                    isMonteCarlo: item.isMonteCarlo,
+                                    detectedRunCount: item.detectedRunCount,
+                                  });
+                                }}
+                                className="rounded border border-[#30363d] bg-[#1c2128] px-2 py-1 text-[10px] text-slate-200 hover:border-blue-500"
+                              >
+                                填入
+                              </button>
+                              {!item.alreadyRegistered && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(activatingId)}
+                                  onClick={() => handleQuickMountDiscovered(item)}
+                                  className="rounded border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-[10px] font-medium text-emerald-200 hover:border-emerald-400 disabled:opacity-40"
+                                >
+                                  添加并启用
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {probe && (
                   <div
@@ -1463,10 +1724,21 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                 <div>
                   <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                     <Database className="w-4 h-4 text-cyan-400" />
-                    物理双库隔离与底层资产管理
+                    数据库隔离与存储管理
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                        isDbIsolated
+                          ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                      }`}
+                    >
+                      {isDbIsolated ? '双库已隔离' : '当前为单库共用'}
+                    </span>
                   </h4>
                   <p className="text-xs text-[#8b949e] mt-0.5">
-                    算子知识库 (operators.db) 与想定推演库 (scenario.db) 分别连接独立的 SQLite 数据库文件，支持热切换、克隆、导入与导出。
+                    {isDbIsolated
+                      ? '标准资产库与想定推演库已连接至不同的 SQLite 文件，支持独立切换、克隆与导入导出。'
+                      : `标准资产与想定推演数据当前共用同一数据库（${activeOperatorDbName || 'eval.db'}），可在下方切换或新建独立库。`}
                   </p>
                 </div>
 
@@ -1478,7 +1750,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       dbViewMode === 'both' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    双库通览
+                    全部数据库
                   </button>
                   <button
                     type="button"
@@ -1487,7 +1759,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       dbViewMode === 'operator' ? 'bg-cyan-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    仅三库标准资产
+                    仅标准资产库
                   </button>
                   <button
                     type="button"
@@ -1511,7 +1783,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-slate-100">三库标准资产（算子 / 指标 / 体系）</h3>
+                        <h3 className="text-sm font-bold text-slate-100">标准资产库（算子 / 指标 / 体系）</h3>
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-xs font-medium text-cyan-300 border border-cyan-500/30">
                           <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                           已挂载: {activeOperatorDbName || 'operators.db'}
@@ -1525,7 +1797,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                   </div>
 
                   <span className="rounded-md bg-cyan-500/10 px-2.5 py-1 text-xs text-cyan-300 border border-cyan-500/25 font-mono">
-                    三库物理统一封装
+                    统一封装存储
                   </span>
                 </div>
 
@@ -1553,7 +1825,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       onClick={() => { setModalInputName(''); setTemplateChoice('empty'); setDbModal({ action: 'create', type: 'operator' }); }}
                       disabled={switchingDb}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20 transition whitespace-nowrap"
-                      title="新建三库标准知识库"
+                      title="新建标准资产库"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       新建
@@ -1567,7 +1839,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       }}
                       disabled={switchingDb}
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#21262d] px-3 text-xs text-slate-200 hover:bg-[#30363d] transition whitespace-nowrap"
-                      title="克隆当前三库标准库"
+                      title="克隆当前标准资产库"
                     >
                       <Copy className="h-3.5 w-3.5 text-amber-400" />
                       克隆
@@ -1577,7 +1849,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       href={evalApi.getDatabaseExportUrl('operator')}
                       download
                       className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#21262d] px-3 text-xs text-slate-200 hover:bg-[#30363d] transition whitespace-nowrap"
-                      title="导出当前三库标准库 (.db)"
+                      title="导出当前标准资产库 (.db)"
                     >
                       <Download className="h-3.5 w-3.5 text-blue-400" />
                       导出
@@ -1597,12 +1869,12 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                   </div>
                 </div>
 
-                {/* 算子库统计指标 (宽敞 5 栏，无重叠) */}
+                {/* 算子库统计指标 */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <div className="rounded-xl border border-[#2a313c] bg-[#0d1117] p-3 text-center">
-                    <span className="text-xs text-[#8b949e] block">核心物理算子</span>
+                    <span className="text-xs text-[#8b949e] block">内置算子</span>
                     <p className="tabular-nums text-lg font-bold text-cyan-300 mt-1">
-                      {operatorDbStats?.counts?.builtinOperators ?? 36} 项
+                      {builtinOpCount ?? '-'} 项
                     </p>
                   </div>
                   <div className="rounded-xl border border-[#2a313c] bg-[#0d1117] p-3 text-center">
@@ -1612,27 +1884,30 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                     </p>
                   </div>
                   <div className="rounded-xl border border-[#2a313c] bg-[#0d1117] p-3 text-center">
-                    <span className="text-xs text-[#8b949e] block">专属画布流水线</span>
+                    <span className="text-xs text-[#8b949e] block">算子流水线</span>
                     <p className="tabular-nums text-lg font-bold text-indigo-300 mt-1">
-                      {operatorDbStats?.counts?.operatorPipelines ?? 39} 条
+                      {operatorDbStats?.counts?.operatorPipelines ?? 0} 条
                     </p>
                   </div>
                   <div className="rounded-xl border border-[#2a313c] bg-[#0d1117] p-3 text-center">
-                    <span className="text-xs text-[#8b949e] block">评估指标定义</span>
+                    <span className="text-xs text-[#8b949e] block">指标图集</span>
                     <p className="tabular-nums text-lg font-bold text-emerald-300 mt-1">
-                      {operatorDbStats?.counts?.indicators ?? 36} 个
+                      {operatorDbStats?.counts?.v4MetricGraphs ?? operatorDbStats?.counts?.indicators ?? 0} 个
                     </p>
                   </div>
                   <div className="rounded-xl border border-[#2a313c] bg-[#0d1117] p-3 text-center">
-                    <span className="text-xs text-[#8b949e] block">评估体系树</span>
+                    <span className="text-xs text-[#8b949e] block">评估体系</span>
                     <p className="tabular-nums text-lg font-bold text-purple-300 mt-1">
-                      {operatorDbStats?.counts?.systems ?? 4} 套
+                      {operatorDbStats?.counts?.v4SystemDags ?? operatorDbStats?.counts?.systems ?? 0} 套
                     </p>
                   </div>
                 </div>
 
                 <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 text-xs text-[#8b949e] leading-relaxed">
-                  <strong className="text-cyan-300">三库一体化存储：</strong> 严格收敛一库物理算子、专属画布 DAG 拓扑图、二库指标定义与三库评估体系树权重。三库在当前库内物理统一闭环，零夹带推演运行数据，跨不同想定通用共享。
+                  <strong className="text-cyan-300">标准资产存储：</strong>{' '}
+                  {isDbIsolated
+                    ? '统一保存算子定义、算子流水线、指标图集与评估体系，与推演运行数据分离存储，可跨想定复用。'
+                    : '用于保存算子定义、算子流水线、指标图集与评估体系；当前与推演数据共用同一库文件，建议切换独立库以实现物理隔离。'}
                 </div>
               </div>
               )}
@@ -1861,7 +2136,9 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-medium text-slate-100 truncate">{r.scenarioName}</span>
+                                <span className="font-medium text-slate-100 truncate">
+                                  {formatRunDisplayName(r, dbRuns)}
+                                </span>
                                 <span className="rounded bg-[#0d1117] px-1.5 py-0.5 font-mono text-[10px] text-emerald-300 border border-[#30363d]">
                                   {r.runId}
                                 </span>
@@ -2051,10 +2328,18 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                 </div>
               </div>
 
-              {/* 底部存储解耦架构说明 */}
+              {/* 底部存储说明 */}
               <div className="rounded-xl border border-blue-500/25 bg-[#0d1117] p-3.5 text-xs text-[#8b949e] leading-relaxed">
-                <strong className="text-blue-300">存储隔离架构：</strong>
-                知识资产库（<span className="font-mono text-cyan-300">{activeOperatorDbName}</span>）与推演运行数据（<span className="font-mono text-emerald-300">{activeScenarioDbName}</span>）分别挂载独立的 SQLite 数据库文件。推演场次切换、数据重置或导入仅在想定数据层生效，36 项核心物理算子、画布 DAG 流水线与指标体系树保持独立存储与物理隔离。
+                <strong className="text-blue-300">存储模式说明：</strong>
+                {isDbIsolated ? (
+                  <>
+                    资产库（<span className="font-mono text-cyan-300">{activeOperatorDbName}</span>）与推演库（<span className="font-mono text-emerald-300">{activeScenarioDbName}</span>）已分别挂载独立 SQLite 文件。推演场次导入、删除或重置仅影响想定推演库，{builtinOpCount ?? 47} 项内置算子、流水线、指标图集与评估体系保持独立。
+                  </>
+                ) : (
+                  <>
+                    当前资产库与推演库均指向同一文件（<span className="font-mono text-amber-300">{activeOperatorDbName || 'eval.db'}</span>），尚未开启双库物理隔离。如需单独备份或重置推演数据，可在上方切换或新建独立的想定推演库。
+                  </>
+                )}
               </div>
 
               {/* 嵌套新建/克隆对话框 */}
@@ -2070,10 +2355,10 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                         )}
                         {dbModal.action === 'create'
                           ? dbModal.type === 'operator'
-                            ? '新建三库标准知识库 (算子 / 指标 / 体系)'
+                            ? '新建标准资产库 (算子 / 指标 / 体系)'
                             : '新建空白想定推演数据库'
                           : dbModal.type === 'operator'
-                          ? '克隆当前三库标准知识库'
+                          ? '克隆当前标准资产库'
                           : '克隆当前想定推演库'}
                       </h4>
                       <button
@@ -2192,7 +2477,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-600/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition shadow-sm"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    <span>{showImportPanel ? '收起导入面板' : '➕ 导入 / 注册新组件'}</span>
+                    <span>{showImportPanel ? '收起导入面板' : '导入 / 注册新组件'}</span>
                   </button>
                   <button
                     type="button"
@@ -2217,7 +2502,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                         基于 JSON Schema 注册扩展组件
                       </span>
                       <span className="text-[10px] text-slate-400 font-mono">
-                        (Zero-UI Coding 契约驱动)
+                        (Schema 驱动)
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
@@ -2281,7 +2566,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                       onClick={handleImportComponent}
                       className="rounded-lg border border-emerald-500/50 bg-emerald-600/30 px-4 py-1.5 text-xs font-bold text-emerald-200 hover:bg-emerald-600/50 transition disabled:opacity-50"
                     >
-                      {importing ? '正在注册…' : '🚀 确认导入并激活组件'}
+                      {importing ? '正在注册…' : '确认导入并启用'}
                     </button>
                   </div>
                 </div>
@@ -2419,7 +2704,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                             className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300"
                           >
                             <Eye className="h-3 w-3" />
-                            <span>{viewingSchemaComp?.id === comp.id ? '收起 Schema 契约' : '查看 Schema 契约'}</span>
+                            <span>{viewingSchemaComp?.id === comp.id ? '收起 Schema 定义' : '查看 Schema 定义'}</span>
                           </button>
 
                           <div className="flex items-center gap-2">
@@ -2455,7 +2740,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
                                 type="button"
                                 onClick={() => {
                                   navigator.clipboard.writeText(JSON.stringify(comp, null, 2));
-                                  setMsg({ kind: 'ok', text: `已复制「${comp.id}」的 JSON 规范到剪贴板！` });
+                                  setMsg({ kind: 'ok', text: `已复制「${comp.id}」的 JSON 定义到剪贴板` });
                                 }}
                                 className="text-sky-400 hover:text-sky-300 text-[10px]"
                               >
@@ -2554,7 +2839,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
 
                   <div className="space-y-1.5">
                     <label className="text-slate-400 text-[11px]">
-                      主客观组合赋权平衡因子 $\alpha$ ({mcdaAlpha}):
+                      主客观组合赋权平衡因子 α ({mcdaAlpha}):
                     </label>
                     <input
                       type="range"
@@ -2575,7 +2860,7 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
 
                 <div className="space-y-1.5 pt-1 text-xs">
                   <label className="text-slate-400 text-[11px]">
-                    VIKOR 折中排序群体效用最大化权重 $v$ ({vikorV}):
+                    VIKOR 折中排序群体效用最大化权重 v ({vikorV}):
                   </label>
                   <input
                     type="range"
@@ -2604,10 +2889,10 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
               <div>
                 <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <Bell className="w-4 h-4 text-amber-400" />
-                  实时伴随研判告警与防骚扰抗噪策略
+                  实时告警与抑制策略
                 </h4>
                 <p className="text-xs text-[#8b949e] mt-0.5">
-                  遵循 Q-109 实时研判抗噪规范，规避高频仿真帧引起的告警风暴。
+                  配置告警冷却时间与严重度过滤规则，避免高频推演帧产生重复告警。
                 </p>
               </div>
 
@@ -2677,10 +2962,10 @@ result = {"status": "ok", "max_eigen": float(np.max(eigenvalues))}
               <div>
                 <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <Archive className="w-4 h-4 text-emerald-400" />
-                  三库资产备份、导出与出厂重置
+                  标准资产备份、导出与重置
                 </h4>
                 <p className="text-xs text-[#8b949e] mt-0.5">
-                  统一导出「一库算子/流水线」、「二库指标库」与「三库评估体系树」，支持跨机迁移与出厂重置。
+                  导出算子、流水线、指标与评估体系配置，支持跨环境迁移与恢复默认设置。
                 </p>
               </div>
 

@@ -7,6 +7,7 @@ import {
   DEFAULT_SIMULATIONS_DIR,
   DataSourceStore,
   REPO_ROOT,
+  discoverLocalSimulationSources,
   probeSimulationPath,
   resolvePhysicalPath,
   toPortablePath,
@@ -167,5 +168,223 @@ test('SQLite import_jobs: restart interruption marking, archive resume & chunked
     if (fs.existsSync(dedicatedTarget)) {
       fs.rmSync(dedicatedTarget, { recursive: true, force: true });
     }
+  }
+});
+
+test('DataSourceStore: offline builtin deletion, dismissedBuiltinIds, temp auto-prune & 55th preset guard', () => {
+  const tmpDir = createTempDir('f1-ds-cleanup-');
+  const jsonFile = path.join(tmpDir, 'sources.json');
+  const onlineBuiltinDir = path.join(tmpDir, 'online_gj11');
+  const offlineBuiltinDir = path.join(tmpDir, 'missing_gj11');
+  const onlineJsonl = path.join(tmpDir, 'online_bs.jsonl');
+  const missingTempDir = path.join(os.tmpdir(), `f1-mc-active-missing-${Date.now().toString(36)}`);
+
+  try {
+    fs.mkdirSync(onlineBuiltinDir, { recursive: true });
+    fs.writeFileSync(path.join(onlineBuiltinDir, 'SimInfo.csv'), 'ScnName,TimelineID\nOnlineScn,tl_on\n', 'utf-8');
+    fs.writeFileSync(onlineJsonl, '{"frame":1}\n', 'utf-8');
+
+    // 1. 在线内置数据源仍禁止直接删除
+    const storeOnline = new DataSourceStore(jsonFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    assert.throws(() => storeOnline.delete('gj11_bvr_real'), /禁止直接删除/);
+
+    // 5. 55th_taihai_csv 不再作为内置数据源注入；历史带 isBuiltin 的条目加载后会降级为普通数据源且可直接删除
+    assert.equal(storeOnline.get('55th_taihai_csv'), undefined);
+
+    const legacy55thDir = path.join(tmpDir, 'legacy_55th');
+    fs.mkdirSync(legacy55thDir, { recursive: true });
+    const legacy55thFile = path.join(tmpDir, 'sources-legacy-55th.json');
+    fs.writeFileSync(
+      legacy55thFile,
+      JSON.stringify(
+        {
+          activeSourceId: 'bs_frames_sample',
+          sources: [
+            {
+              id: '55th_taihai_csv',
+              name: '55所台海场景想定全量事件导出 (EventExport_CSV)',
+              kind: 'csv_dir',
+              path: legacy55thDir,
+              isBuiltin: true,
+              enabled: true,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
+    const legacyStore = new DataSourceStore(legacy55thFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    const downgraded = legacyStore.get('55th_taihai_csv');
+    assert.ok(downgraded);
+    assert.equal(downgraded.isBuiltin, false);
+    assert.equal(legacyStore.delete('55th_taihai_csv'), true);
+    assert.equal(legacyStore.get('55th_taihai_csv'), undefined);
+
+    // 2. 离线内置数据源允许删除，且重启加载后不会复活
+    const jsonOfflineFile = path.join(tmpDir, 'sources-offline.json');
+    const offlineBuiltinId = `offline_builtin_${Date.now().toString(36)}`;
+    fs.writeFileSync(
+      jsonOfflineFile,
+      JSON.stringify(
+        {
+          activeSourceId: 'bs_frames_sample',
+          sources: [
+            {
+              id: offlineBuiltinId,
+              name: 'Offline Builtin Test',
+              kind: 'csv_dir',
+              path: offlineBuiltinDir,
+              isBuiltin: true,
+              enabled: true,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
+    const storeOffline = new DataSourceStore(jsonOfflineFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    assert.equal(storeOffline.delete(offlineBuiltinId), true);
+    assert.equal(storeOffline.get(offlineBuiltinId), undefined);
+
+    const offlinePersisted = JSON.parse(fs.readFileSync(jsonOfflineFile, 'utf-8')) as {
+      dismissedBuiltinIds?: string[];
+    };
+    assert.ok(offlinePersisted.dismissedBuiltinIds?.includes(offlineBuiltinId));
+
+    const reloaded = new DataSourceStore(jsonOfflineFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    assert.equal(reloaded.get(offlineBuiltinId), undefined);
+
+    // 3. 重新 upsert 该 id 后恢复且不再被屏蔽
+    fs.mkdirSync(offlineBuiltinDir, { recursive: true });
+    fs.writeFileSync(path.join(offlineBuiltinDir, 'SimInfo.csv'), 'ScnName,TimelineID\nRestoredScn,tl_res\n', 'utf-8');
+    const restored = reloaded.upsert({
+      id: offlineBuiltinId,
+      name: 'Restored Offline Builtin',
+      kind: 'csv_dir',
+      path: offlineBuiltinDir,
+      isBuiltin: true,
+      enabled: true,
+    });
+    assert.equal(restored.id, offlineBuiltinId);
+
+    const afterRestorePersisted = JSON.parse(fs.readFileSync(jsonOfflineFile, 'utf-8')) as {
+      dismissedBuiltinIds?: string[];
+    };
+    assert.equal(afterRestorePersisted.dismissedBuiltinIds?.includes(offlineBuiltinId) ?? false, false);
+
+    const reloadedAfterRestore = new DataSourceStore(jsonOfflineFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    assert.ok(reloadedAfterRestore.get(offlineBuiltinId));
+
+    // 4. 指向 os.tmpdir() 且已不存在的非内置数据源在加载时自动清理并落盘
+    const jsonPruneFile = path.join(tmpDir, 'sources-prune.json');
+    fs.writeFileSync(
+      jsonPruneFile,
+      JSON.stringify(
+        {
+          activeSourceId: 'ds_stale_tmp',
+          sources: [
+            {
+              id: 'ds_stale_tmp',
+              name: '临时残留数据源',
+              kind: 'csv_dir',
+              path: missingTempDir,
+              enabled: true,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf-8',
+    );
+
+    const prunedStore = new DataSourceStore(jsonPruneFile, {
+      gj11CsvDir: onlineBuiltinDir,
+      bsSampleJsonl: onlineJsonl,
+    });
+    assert.equal(prunedStore.get('ds_stale_tmp'), undefined);
+
+    const persisted = JSON.parse(fs.readFileSync(jsonPruneFile, 'utf-8')) as {
+      activeSourceId?: string;
+      sources?: Array<{ id: string }>;
+    };
+    assert.equal(
+      (persisted.sources ?? []).some((s) => s.id === 'ds_stale_tmp'),
+      false,
+    );
+    assert.notEqual(persisted.activeSourceId, 'ds_stale_tmp');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('discoverLocalSimulationSources: discovers EventExport_CSV & JSONL and marks alreadyRegistered', () => {
+  const tmpDir = createTempDir('f1-ds-discover-');
+  const exportDir = path.join(tmpDir, 'carrier_op', 'EventExport_CSV');
+  const jsonlFile = path.join(tmpDir, 'swarm_sample.jsonl');
+  const unrelatedCsvDir = path.join(tmpDir, 'notes');
+
+  try {
+    fs.mkdirSync(exportDir, { recursive: true });
+    fs.writeFileSync(path.join(exportDir, 'SimInfo.csv'), 'ScnName,TimelineID\n航母演训想定,tl_disc_1\n', 'utf-8');
+    fs.writeFileSync(path.join(exportDir, 'SideCreated.csv'), 'Time,SideID,SideName\n00:00:00,1,红方\n', 'utf-8');
+
+    fs.writeFileSync(jsonlFile, JSON.stringify({ scenarioName: '近岸集群演训帧', frame: 1 }) + '\n', 'utf-8');
+
+    // 不含仿真标记表的普通 csv 目录不应被误识别
+    fs.mkdirSync(unrelatedCsvDir, { recursive: true });
+    fs.writeFileSync(path.join(unrelatedCsvDir, 'random.csv'), 'a,b\n1,2\n', 'utf-8');
+
+    const items = discoverLocalSimulationSources({
+      extraRoots: [tmpDir],
+      existingPaths: [jsonlFile],
+      scanSystemRoots: false,
+    });
+
+    assert.equal(items.length, 2);
+
+    const csvItem = items.find((i) => i.kind === 'csv_dir');
+    assert.ok(csvItem);
+    assert.equal(path.resolve(csvItem.path), path.resolve(exportDir));
+    assert.equal(csvItem.scenarioName, '航母演训想定');
+    assert.equal(csvItem.fileCount, 2);
+    assert.equal(csvItem.alreadyRegistered, false);
+
+    const jsonlItem = items.find((i) => i.kind === 'jsonl_file');
+    assert.ok(jsonlItem);
+    assert.equal(path.resolve(jsonlItem.path), path.resolve(jsonlFile));
+    assert.equal(jsonlItem.scenarioName, '近岸集群演训帧');
+    assert.equal(jsonlItem.fileCount, 1);
+    assert.equal(jsonlItem.alreadyRegistered, true);
+
+    // 未挂载项应排在已挂载项前面
+    assert.equal(items[0].alreadyRegistered, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import {
   buildLightweightCsvRunModel,
   discoverCsvDirectoryRuns,
+  locateCsvDirectory,
 } from '../adapters/csv-adapter.ts';
 import type { StoredV4EvalRecord } from '../adapters/sqlite-store.ts';
-import type { EvaluationDagOutput } from '../core/types.ts';
+import type { EvaluationDagOutput, V4MetricSnapshotItem } from '../core/types.ts';
 import {
   buildStudyComparison,
   computeDescriptiveStats,
@@ -56,66 +57,239 @@ export function getStudyBatchJob(studyId: string): StudyBatchJob | null {
   return activeStudyJobs.get(studyId) ?? null;
 }
 
-function makeStableRunId(studyId: string, caseId: string, mcRun: number, timelineId: string): string {
+function normalizeStudyDirKey(dirPath: string): string {
+  return dirPath
+    .replace(/\\/g, '/')
+    .replace(/\/EventExport_CSV\/?$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function makeStableRunId(
+  dirPath: string,
+  monteCarloId: string | undefined,
+  mcRun: number,
+  timelineId: string,
+): string {
+  const scopeKey = monteCarloId?.trim().toLowerCase() || normalizeStudyDirKey(dirPath);
   const hash = crypto
     .createHash('sha1')
-    .update(`${studyId}|${caseId}|${timelineId}`)
+    .update(`${scopeKey}|${timelineId.trim().toLowerCase()}`)
     .digest('hex')
     .slice(0, 8);
   return `study_${hash}_mc${mcRun}`;
 }
 
+interface SystemDagLike {
+  terminalEffectNodeId?: string;
+  nodes: Array<{
+    id?: string;
+    nodeId?: string;
+    label?: string;
+    kind?: string;
+    nodeType?: string;
+    refId?: string;
+    inlineEffect?: { name?: string; role?: string };
+  }>;
+  edges?: Array<{
+    sourceNodeId: string;
+    targetNodeId: string;
+    weight?: number;
+  }>;
+}
+
 function extractNodeValuesFromEval(
   evalOut: EvaluationDagOutput,
-  systemDag: {
-    nodes: Array<{ id?: string; nodeId?: string; label?: string; kind?: string; nodeType?: string; refId?: string }>;
-  },
+  systemDag: SystemDagLike,
+  metricSnapshots?: V4MetricSnapshotItem[],
+  targetSide?: string,
 ): StudyRunNodeValue[] {
-  const nodeMap = new Map<string, (typeof systemDag.nodes)[number]>();
+  const nodeMap = new Map<string, SystemDagLike['nodes'][number]>();
   for (const n of systemDag.nodes) {
     const key = n.nodeId ?? n.id ?? '';
     if (key) nodeMap.set(key, n);
   }
+  const snapshotByNodeOrMetric = new Map<string, V4MetricSnapshotItem>();
+  for (const snap of metricSnapshots ?? []) {
+    if (snap.proxyNodeId) snapshotByNodeOrMetric.set(snap.proxyNodeId, snap);
+    if (snap.metricId) snapshotByNodeOrMetric.set(snap.metricId, snap);
+  }
   const resultMap = evalOut.nodeResults ?? {};
-  const list: StudyRunNodeValue[] = [];
+  const terminalId = systemDag.terminalEffectNodeId || evalOut.terminalEffectNodeId || '';
 
-  for (const node of systemDag.nodes) {
-    const nid = node.nodeId ?? node.id ?? '';
-    const ntype = node.nodeType ?? node.kind ?? 'effect';
-    if (!nid || ntype === 'root') continue;
+  const isGate = (nid: string): boolean => {
+    const dagNode = nodeMap.get(nid);
+    if (dagNode?.kind === 'gate' || dagNode?.nodeType === 'gate' || dagNode?.inlineEffect?.role === 'gate') {
+      return true;
+    }
+    return resultMap[nid]?.role === 'gate';
+  };
+
+  const isMetricProxy = (nid: string): boolean => {
+    const dagNode = nodeMap.get(nid);
+    if (
+      dagNode?.kind === 'metric_proxy' ||
+      dagNode?.kind === 'metric' ||
+      dagNode?.nodeType === 'metric_input' ||
+      dagNode?.nodeType === 'metric'
+    ) {
+      return true;
+    }
+    return resultMap[nid]?.role === 'metric_proxy';
+  };
+
+  const list: StudyRunNodeValue[] = [];
+  const included = new Set<string>();
+
+  const pushEntry = (
+    nid: string,
+    nodeType: StudyRunNodeValue['nodeType'],
+    depth: number,
+    parentId: string | undefined,
+    weight: number | null,
+  ) => {
+    included.add(nid);
+    const dagNode = nodeMap.get(nid);
     const nr = resultMap[nid];
     const score =
       nr && typeof nr.score === 'number' && Number.isFinite(nr.score)
         ? nr.score
         : null;
-    const mappedType: StudyRunNodeValue['nodeType'] =
-      ntype === 'domain' || ntype === 'aggregation'
-        ? 'domain'
-        : ntype === 'effect' || ntype === 'gate'
-          ? 'effect'
-          : 'metric';
-    const depth = mappedType === 'domain' ? 1 : mappedType === 'effect' ? 2 : 3;
+    let rawValue: number | null =
+      nr && typeof nr.rawValue === 'number' && Number.isFinite(nr.rawValue)
+        ? nr.rawValue
+        : null;
+    let unit: string | undefined;
+
+    if (nodeType === 'metric') {
+      const refMetricId = dagNode?.refId?.trim();
+      const snap =
+        snapshotByNodeOrMetric.get(nid) ??
+        (refMetricId ? snapshotByNodeOrMetric.get(refMetricId) : undefined);
+      if (snap) {
+        if (rawValue === null) {
+          const slice =
+            targetSide && targetSide !== 'ALL'
+              ? snap.bySide?.[targetSide] ?? snap.overall
+              : snap.overall;
+          if (typeof slice?.value === 'number' && Number.isFinite(slice.value)) {
+            rawValue = slice.value;
+          } else if (typeof slice?.value === 'boolean') {
+            rawValue = slice.value ? 1 : 0;
+          }
+        }
+      }
+      if (rawValue === null && parentId) {
+        const parentRaw = resultMap[parentId]?.rawValue;
+        if (typeof parentRaw === 'number' && Number.isFinite(parentRaw)) {
+          rawValue = parentRaw;
+        }
+      }
+    }
+
     list.push({
       nodeId: nid,
-      label: node.label || nid,
-      nodeType: mappedType,
+      label: nr?.label || dagNode?.label || dagNode?.inlineEffect?.name || nid,
+      nodeType,
       depth,
-      rawValue:
-        nr && typeof nr.rawValue === 'number' && Number.isFinite(nr.rawValue)
-          ? nr.rawValue
-          : null,
+      parentId,
+      weight,
+      isObjectiveMetric: nodeType === 'metric',
+      ...(unit ? { unit } : {}),
+      rawValue,
       score,
     });
+  };
+
+  const edges = systemDag.edges ?? [];
+  if (terminalId && edges.length > 0) {
+    const incomingMap = new Map<string, Array<{ sourceNodeId: string; weight: number | null }>>();
+    for (const edge of edges) {
+      if (!incomingMap.has(edge.targetNodeId)) incomingMap.set(edge.targetNodeId, []);
+      incomingMap.get(edge.targetNodeId)!.push({
+        sourceNodeId: edge.sourceNodeId,
+        weight: typeof edge.weight === 'number' ? edge.weight : null,
+      });
+    }
+
+    const walk = (
+      nid: string,
+      depth: number,
+      parentId: string,
+      weight: number | null,
+      visited: Set<string>,
+    ) => {
+      if (visited.has(nid)) return;
+      const nextVisited = new Set(visited);
+      nextVisited.add(nid);
+
+      const metricNode = isMetricProxy(nid);
+      const nodeType: StudyRunNodeValue['nodeType'] = metricNode
+        ? 'metric'
+        : depth === 1
+          ? 'domain'
+          : 'effect';
+
+      pushEntry(nid, nodeType, depth, parentId, weight);
+
+      const children = (incomingMap.get(nid) ?? []).filter((c) => !isGate(c.sourceNodeId));
+      for (const ch of children) {
+        walk(ch.sourceNodeId, depth + 1, nid, ch.weight, nextVisited);
+      }
+    };
+
+    const topChildren = (incomingMap.get(terminalId) ?? []).filter(
+      (c) => !isGate(c.sourceNodeId),
+    );
+    for (const ch of topChildren) {
+      walk(ch.sourceNodeId, 1, '__overall__', ch.weight, new Set([terminalId]));
+    }
+  } else {
+    // 兜底：无边拓扑时按 domain -> effect -> metric 顺序排列
+    const bucket: Array<{
+      nid: string;
+      nodeType: StudyRunNodeValue['nodeType'];
+      depth: number;
+    }> = [];
+    for (const node of systemDag.nodes) {
+      const nid = node.nodeId ?? node.id ?? '';
+      const ntype = node.nodeType ?? node.kind ?? 'effect';
+      if (!nid || ntype === 'root' || nid === terminalId || isGate(nid)) continue;
+      const nodeType: StudyRunNodeValue['nodeType'] = isMetricProxy(nid)
+        ? 'metric'
+        : ntype === 'domain' || ntype === 'aggregation'
+          ? 'domain'
+          : 'effect';
+      const depth = nodeType === 'domain' ? 1 : nodeType === 'effect' ? 2 : 3;
+      bucket.push({ nid, nodeType, depth });
+    }
+    bucket.sort((a, b) => a.depth - b.depth);
+    for (const item of bucket) {
+      pushEntry(
+        item.nid,
+        item.nodeType,
+        item.depth,
+        item.depth === 1 ? '__overall__' : undefined,
+        null,
+      );
+    }
   }
 
-  // Fallback if nodeResults contains keys not in systemDag.nodes
+  // Fallback if nodeResults contains extra non-gate keys not reached above
   for (const [nid, nr] of Object.entries(resultMap)) {
-    if (nodeMap.has(nid) || nid === 'root') continue;
+    if (included.has(nid) || nid === 'root' || nid === terminalId || isGate(nid)) continue;
+    const nodeType: StudyRunNodeValue['nodeType'] = isMetricProxy(nid)
+      ? 'metric'
+      : nr.depth === 1
+        ? 'domain'
+        : 'effect';
+    const depth = typeof nr.depth === 'number' && nr.depth > 0 ? nr.depth : nodeType === 'domain' ? 1 : nodeType === 'effect' ? 2 : 3;
     list.push({
       nodeId: nid,
       label: nr.label || nid,
-      nodeType: 'effect',
-      depth: 2,
+      nodeType,
+      depth,
+      isObjectiveMetric: nodeType === 'metric',
       score: typeof nr.score === 'number' && Number.isFinite(nr.score) ? nr.score : null,
       rawValue: typeof nr.rawValue === 'number' && Number.isFinite(nr.rawValue) ? nr.rawValue : null,
     });
@@ -169,6 +343,11 @@ export function startStudyBatchJob(
   }> = [];
 
   for (const c of cases) {
+    deps.syncDataSource?.({
+      dirPath: c.dirPath || c.csvDir,
+      name: c.caseName,
+      setActive: c.caseId === study.baselineCaseId,
+    });
     const disc = discoverCsvDirectoryRuns(c.csvDir || c.dirPath);
     const wantedSet =
       Array.isArray(c.selectedTimelineIds) && c.selectedTimelineIds.length > 0
@@ -181,7 +360,8 @@ export function startStudyBatchJob(
     for (let i = 0; i < runsToUse.length; i += 1) {
       const r = runsToUse[i]!;
       const mcRun = r.mcRun ?? i + 1;
-      const runId = makeStableRunId(studyId, c.caseId, mcRun, r.timelineId);
+      const resolvedMcId = r.monteCarloId ?? disc.monteCarloId ?? c.monteCarloId;
+      const runId = makeStableRunId(c.dirPath || c.csvDir, resolvedMcId, mcRun, r.timelineId);
       const cellIndex = cells.length;
       cells.push({
         caseId: c.caseId,
@@ -254,6 +434,7 @@ export function startStudyBatchJob(
 
           const targetSide = study.targetSide?.trim();
           let chosenOutput: EvaluationDagOutput | null = null;
+          let resolvedMetricSnapshots: V4MetricSnapshotItem[] | undefined;
           let resolvedEvalId: string | undefined;
           let wasCached = false;
 
@@ -262,15 +443,17 @@ export function startStudyBatchJob(
             const matched = existingList.find(
               (ev) =>
                 ev.systemId === study.systemId &&
-                (!study.metricGraphId || !ev.metricGraphId || ev.metricGraphId === study.metricGraphId),
+                (!study.metricGraphId || !ev.metricGraphId || ev.metricGraphId === study.metricGraphId) &&
+                (ev.availableWeightRatio > 0 || ev.overallScore !== null),
             );
             if (matched) {
               const fullRec = store.getV4Evaluation(matched.evalId);
-              if (fullRec) {
+              if (fullRec && (fullRec.availableWeightRatio > 0 || fullRec.overallScore !== null)) {
                 chosenOutput =
                   targetSide && targetSide !== 'ALL' && fullRec.bySide?.[targetSide]
                     ? fullRec.bySide[targetSide]!
                     : fullRec.overall;
+                resolvedMetricSnapshots = fullRec.metricSnapshots;
                 resolvedEvalId = fullRec.evalId;
                 wasCached = true;
               }
@@ -283,7 +466,7 @@ export function startStudyBatchJob(
               study.systemId,
               {
                 runId: task.runId,
-                csvDir: task.caseCfg.csvDir || task.caseCfg.dirPath,
+                csvDir: locateCsvDirectory(task.caseCfg.csvDir || task.caseCfg.dirPath),
                 targetTimelineId: task.timelineId,
                 mcRun: task.mcRun,
                 monteCarloId: task.monteCarloId,
@@ -303,6 +486,7 @@ export function startStudyBatchJob(
               targetSide && targetSide !== 'ALL' && payload.bySide[targetSide]
                 ? payload.bySide[targetSide]!
                 : payload.overall;
+            resolvedMetricSnapshots = payload.metricSnapshots;
             resolvedEvalId = payload.evalId;
           }
 
@@ -332,7 +516,12 @@ export function startStudyBatchJob(
             overallScore: chosenOutput.overallScore ?? null,
             rawOverallScore: chosenOutput.rawOverallScore ?? null,
             gateVerdict: verdict,
-            nodes: extractNodeValuesFromEval(chosenOutput, systemDag),
+            nodes: extractNodeValuesFromEval(
+              chosenOutput,
+              systemDag,
+              resolvedMetricSnapshots,
+              targetSide,
+            ),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

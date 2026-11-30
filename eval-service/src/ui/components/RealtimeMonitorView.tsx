@@ -25,6 +25,35 @@ interface RealtimeMonitorViewProps {
   systems: EvaluationSystemDag[];
 }
 
+const STREAM_STATUS_LABEL: Record<string, string> = {
+  idle: '就绪',
+  playing: '推流中',
+  paused: '已暂停',
+  completed: '已完成',
+};
+
+const DAMAGE_STATE_LABEL: Record<string, string> = {
+  ok: '正常',
+  none: '正常',
+  damaged: '受损',
+  destroyed: '已损毁',
+};
+
+const EVENT_KIND_LABEL: Record<string, string> = {
+  unit_destroyed: '单元损毁',
+  weapon_fired: '武器发射',
+  weapon_endgame: '武器终局',
+  unit_damaged: '单元受损',
+  detection_new: '目标侦获',
+  unit_new: '单元入网',
+  engine_event: '引擎事件',
+};
+
+const SEVERITY_LABEL: Record<string, string> = {
+  major: '严重',
+  minor: '一般',
+};
+
 export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
   const [runId, setRunId] = useState('rt_live_q109');
   const [systemId, setSystemId] = useState(
@@ -50,7 +79,13 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
     evalApi
       .listDataSources()
       .then((res) => {
-        setJsonlSources(res.dataSources.filter((d) => d.source?.kind === 'jsonl_file'));
+        setJsonlSources(
+          res.dataSources.filter(
+            (d) =>
+              d.source?.kind === 'jsonl_file' &&
+              !(d.source?.isBuiltin && /bs-frames-sample\.jsonl/i.test(d.source?.path ?? '')),
+          ),
+        );
       })
       .catch(() => {});
   }, []);
@@ -197,7 +232,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
     }
 
     const lines = [
-      `# 实时伴随研判与人工裁决 (HITL) 审计报告`,
+      `# 实时研判与人工处理 (HITL) 审计报告`,
       '',
       `- 会话 ID：\`${snapshot.runId}\``,
       `- 监测体系：\`${snapshot.systemId}\``,
@@ -206,7 +241,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
       '',
       `## 告警与人工处置明细（共 ${snapshot.cards.length} 条）`,
       '',
-      '| 告警 ID | 推演时钟 | 严重度 | 指标/事件 | 判定说明 | 人工裁决状态 | 处置备注 |',
+      '| 告警 ID | 推演时钟 | 严重度 | 指标/事件 | 判定说明 | 人工处理状态 | 处置备注 |',
       '| --- | --- | --- | --- | --- | --- | --- |',
     ];
     for (const c of snapshot.cards) {
@@ -505,10 +540,11 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
                 <button
                   type="button"
                   onClick={() => handleExportAudit('json')}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#0f141a] px-2 py-1.5 text-xs text-slate-300 hover:border-slate-500"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#30363d] bg-[#0f141a] px-2.5 py-1.5 text-xs text-slate-300 hover:border-slate-500"
                   title="导出实时告警与人工处置审计日志 (JSON)"
                 >
-                  .json
+                  <Download className="h-3.5 w-3.5 text-cyan-400" />
+                  导出 (.json)
                 </button>
               </>
             )}
@@ -535,7 +571,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
             <div className="rounded-lg border border-[#2a313c] bg-[#161b22] p-3">
               <span className="text-xs text-[#8b949e]">流状态 / 帧序号</span>
               <p className="tabular-nums mt-1 text-base font-semibold text-slate-100">
-                {snapshot.status} · {snapshot.cursor}/{snapshot.totalFrames}
+                {STREAM_STATUS_LABEL[snapshot.status] ?? snapshot.status} · {snapshot.cursor}/{snapshot.totalFrames}
               </p>
             </div>
             <div className="rounded-lg border border-[#2a313c] bg-[#161b22] p-3">
@@ -592,7 +628,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
                             : 'bg-emerald-500/15 text-emerald-300'
                         }`}
                       >
-                        {u.damageState} · 余弹 {u.ammoRemaining}
+                        {DAMAGE_STATE_LABEL[u.damageState] ?? u.damageState} · 余弹 {u.ammoRemaining}
                       </span>
                     </div>
                   ))}
@@ -619,7 +655,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
                         >
                           <div className="flex items-center justify-between">
                             <span className="tabular-nums font-mono text-[11px] text-blue-300">
-                              {e.clockText} · {e.kind === "unit_destroyed" ? "单元损毁" : e.kind}
+                              {e.clockText} · {EVENT_KIND_LABEL[e.kind] ?? e.kind}
                             </span>
                             <span className="text-[10px] text-[#8b949e]">{e.ref}</span>
                           </div>
@@ -669,7 +705,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
                                     : 'bg-amber-500/20 text-amber-300'
                                 }`}
                               >
-                                {card.severity}
+                                {SEVERITY_LABEL[card.severity] ?? card.severity}
                               </span>
                               <span className="tabular-nums font-mono text-xs text-blue-300">
                                 {card.scenarioClock}
@@ -688,7 +724,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
                                 : 'bg-[#1c2128] text-amber-300'
                             }`}
                           >
-                            {resolved ? `已人工处置：${card.hitlAction}` : '待人工裁决'}
+                            {resolved ? `已人工处置：${card.hitlAction}` : '待人工处理'}
                           </span>
                         </div>
 
@@ -747,7 +783,7 @@ export function RealtimeMonitorView({ systems }: RealtimeMonitorViewProps) {
           <Activity className="mx-auto h-8 w-8 text-blue-400/60 mb-3" />
           <p className="text-sm font-medium text-slate-300">尚未初始化推演数据流</p>
           <p className="mt-1 text-[#8b949e]">
-            请在上方选择推演场次与评估体系，点击「创建/重置实时流」开启实时研判与伴随评估。
+            请在上方选择实时帧数据源与监测体系，点击「创建/重置实时流」开启实时研判与伴随评估。
           </p>
         </section>
       )}

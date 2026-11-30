@@ -83,6 +83,7 @@ test('MC 数据源激活与混合旧格式 CSV 行列错位防御', async () => 
 
   const app = await createEvalApp({
     dbPath: path.join(tmpDir, 'eval.db'),
+    dataSourcesPath: path.join(tmpDir, 'simulation-data-sources.json'),
     autoSeed: false,
   });
   await new Promise<void>((resolve) => app.server.listen(0, '127.0.0.1', resolve));
